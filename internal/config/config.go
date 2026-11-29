@@ -54,13 +54,16 @@ var reservedAdminUsers = map[string]bool{
 }
 
 type Config struct {
-	AdminUser       string
-	VaultType       string
-	VaultID         string
-	PassLength      int
-	LegacyAdminPass string
-	VaultToken      string
-	ProbeURL        string
+	AdminUser             string
+	VaultType             string
+	VaultID               string
+	PassLength            int
+	AvoidAmbiguous        bool
+	HideFromSignIn        bool
+	AllowExistingTakeover bool
+	LegacyAdminPass       string
+	VaultToken            string
+	ProbeURL              string
 
 	HashiCorpAddress string
 	HashiCorpPath    string
@@ -134,13 +137,16 @@ func load(ctx context.Context, src sources) (*Config, error) {
 	probeURL, _ := getConfigValue(ctx, src, "ProbeURL", "LAPS_PROBE_URL", probeFallback)
 
 	cfg := &Config{
-		AdminUser:       adminUser,
-		VaultType:       vaultType,
-		VaultID:         vaultID,
-		PassLength:      clampPassLength(getConfigValueInt(ctx, src, "PasswordLength", "LAPS_PASSWORD_LENGTH", 18)),
-		LegacyAdminPass: legacyPass,
-		VaultToken:      token,
-		ProbeURL:        probeURL,
+		AdminUser:             adminUser,
+		VaultType:             vaultType,
+		VaultID:               vaultID,
+		PassLength:            clampPassLength(getConfigValueInt(ctx, src, "PasswordLength", "LAPS_PASSWORD_LENGTH", 18)),
+		AvoidAmbiguous:        getConfigValueBool(ctx, src, "AvoidAmbiguous", "LAPS_AVOID_AMBIGUOUS", false),
+		HideFromSignIn:        getConfigValueBool(ctx, src, "HideFromSignIn", "LAPS_HIDE_FROM_SIGNIN", false),
+		AllowExistingTakeover: getConfigValueBool(ctx, src, "AllowExistingTakeover", "LAPS_ALLOW_EXISTING_TAKEOVER", false),
+		LegacyAdminPass:       legacyPass,
+		VaultToken:            token,
+		ProbeURL:              probeURL,
 
 		HashiCorpAddress: getEnv(src.getenv, "VAULT_ADDR", ""),
 		HashiCorpPath:    getEnv(src.getenv, "LAPS_VAULT_PATH", "secret/data/laps"),
@@ -275,6 +281,22 @@ func getConfigValueInt(ctx context.Context, src sources, key, envName string, fa
 	}
 	if valStr, ok := src.preference(ctx, key); ok {
 		if val, err := strconv.Atoi(valStr); err == nil {
+			return val
+		}
+	}
+	return fallback
+}
+
+func getConfigValueBool(ctx context.Context, src sources, key, envName string, fallback bool) bool {
+	if envName != "" {
+		if envVal := strings.TrimSpace(src.getenv(envName)); envVal != "" {
+			if val, err := strconv.ParseBool(envVal); err == nil {
+				return val
+			}
+		}
+	}
+	if valStr, ok := src.preference(ctx, key); ok {
+		if val, err := strconv.ParseBool(strings.TrimSpace(valStr)); err == nil {
 			return val
 		}
 	}

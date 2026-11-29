@@ -115,6 +115,13 @@ func settleCandidates(ctx context.Context, cfg *config.Config, osMgr osmgmt.Mana
 }
 
 func RunLAPS(ctx context.Context, cfg *config.Config, osMgr osmgmt.Manager, vaultClient vault.Client) error {
+	if wc, ok := osMgr.(osmgmt.WindowsConfigurator); ok {
+		wc.ConfigureWindows(osmgmt.WindowsOptions{
+			HideFromSignIn:        cfg.HideFromSignIn,
+			AllowExistingTakeover: cfg.AllowExistingTakeover,
+		})
+	}
+
 	hostname, serialNumber, err := osMgr.GetSystemInfo(ctx)
 	if err != nil {
 		return fmt.Errorf("could not identify this device, refusing to touch the vault without a serial: %w", err)
@@ -154,7 +161,9 @@ func RunLAPS(ctx context.Context, cfg *config.Config, osMgr osmgmt.Manager, vaul
 		return err
 	}
 
-	newPass, err := password.Generate(cfg.PassLength)
+	newPass, err := password.GenerateWithOptions(cfg.PassLength, password.Options{
+		AvoidAmbiguous: cfg.AvoidAmbiguous,
+	})
 	if err != nil {
 		return fmt.Errorf("could not generate a new password: %w", err)
 	}

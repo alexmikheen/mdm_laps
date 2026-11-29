@@ -100,16 +100,16 @@ func (f *fakeManager) SetBridgeEscrow(escrow osmgmt.BridgeEscrow) {
 }
 
 type fakeVault struct {
-	rec        *recorder
-	creds      *vault.Credentials
-	getErr     error
-	stageErr   error
-	upsertErr  error
-	stagedPass string
-	savedPass  string
-	savedToken string
-	bridgePass string
-	bridgeErr  error
+	rec           *recorder
+	creds         *vault.Credentials
+	getErr        error
+	stageErr      error
+	upsertErr     error
+	stagedPass    string
+	savedPass     string
+	savedToken    string
+	bridgePass    string
+	bridgeErr     error
 	confirmedLive string
 	confirmErr    error
 }
@@ -732,5 +732,75 @@ func TestRunLAPSVerificationErrorDropsTheProvenWrongCandidates(t *testing.T) {
 	}
 	if rec.indexOf("StagePendingPassword") == -1 || rec.indexOf("EnsureUserAndChangePassword") == -1 {
 		t.Fatalf("one unconfirmed value lets the run continue: %v", rec.calls)
+	}
+}
+
+type fakeWindowsManager struct {
+	*fakeManager
+	configured bool
+	winOpts    osmgmt.WindowsOptions
+}
+
+func (f *fakeWindowsManager) ConfigureWindows(opts osmgmt.WindowsOptions) {
+	f.configured = true
+	f.winOpts = opts
+}
+
+func TestRunLAPSWiresWindowsConfigurator(t *testing.T) {
+	rec := &recorder{}
+	mgr := &fakeWindowsManager{fakeManager: &fakeManager{rec: rec}}
+	v := &fakeVault{rec: rec, creds: &vault.Credentials{ItemID: "item1", OldPassword: "recorded"}}
+	cfg := testConfig()
+	cfg.HideFromSignIn = true
+	cfg.AllowExistingTakeover = true
+
+	if err := RunLAPS(context.Background(), cfg, mgr, v); err != nil {
+		t.Fatalf("RunLAPS returned an error: %v", err)
+	}
+	if !mgr.configured {
+		t.Fatal("ConfigureWindows was not called")
+	}
+	if !mgr.winOpts.HideFromSignIn || !mgr.winOpts.AllowExistingTakeover {
+		t.Fatalf("ConfigureWindows got %+v, want HideFromSignIn=true AllowExistingTakeover=true", mgr.winOpts)
+	}
+}
+
+func TestRunLAPSAvoidAmbiguousPassword(t *testing.T) {
+	const ambiguous = "loIO01|"
+	cfg := testConfig()
+	cfg.AvoidAmbiguous = true
+
+	for i := 0; i < 25; i++ {
+		rec := &recorder{}
+		mgr := &fakeManager{rec: rec}
+		v := &fakeVault{rec: rec, creds: &vault.Credentials{ItemID: "item1", OldPassword: "recorded"}}
+		if err := RunLAPS(context.Background(), cfg, mgr, v); err != nil {
+			t.Fatalf("RunLAPS returned an error: %v", err)
+		}
+		if idx := strings.IndexAny(mgr.rotatedPass, ambiguous); idx >= 0 {
+			t.Fatalf("rotated password %q contains ambiguous character %q", mgr.rotatedPass, mgr.rotatedPass[idx])
+		}
+	}
+}
+
+func TestRunLAPSWindowsPolicyRejectedClearsPending(t *testing.T) {
+	rec := &recorder{}
+	mgr := &fakeWindowsManager{
+		fakeManager: &fakeManager{
+			rec:       rec,
+			rotateErr: fmt.Errorf("NetUserSetInfo failed with win32 2245: %w", osmgmt.ErrPolicyRejected),
+		},
+	}
+	v := &fakeVault{rec: rec, creds: &vault.Credentials{ItemID: "item1", OldPassword: "recorded"}}
+
+	err := RunLAPS(context.Background(), testConfig(), mgr, v)
+	if err == nil || !errors.Is(err, osmgmt.ErrPolicyRejected) {
+		t.Fatalf("RunLAPS error = %v, want wrapped osmgmt.ErrPolicyRejected", err)
+	}
+	if rec.indexOf("ClearPendingPassword") == -1 {
+		t.Fatalf("expected ClearPendingPassword rollback on policy rejection, calls=%v", rec.calls)
+	}
+	if rec.indexOf("UpsertCredentials") != -1 {
+		t.Fatalf("UpsertCredentials must not run after policy rejection, calls=%v", rec.calls)
 	}
 }

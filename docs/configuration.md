@@ -11,6 +11,17 @@ export LAPS_VAULT_ID="your-vault-id"
 export LAPS_PASSWORD_LENGTH=18
 ```
 
+Optional password and Windows account hardening settings (all default to `false`):
+
+```bash
+# Omit visually ambiguous characters (l, o, I, O, 0, 1, |) when generating passwords.
+export LAPS_AVOID_AMBIGUOUS=false
+# Windows only: hide the managed account from the sign-in screen via Winlogon\SpecialAccounts\UserList.
+export LAPS_HIDE_FROM_SIGNIN=false
+# Windows only: allow adopting a pre-existing local account that lacks the GoLAPS comment or live credential proof.
+export LAPS_ALLOW_EXISTING_TAKEOVER=false
+```
+
 Supported `LAPS_VAULT_TYPE` values:
 
 - `onepassword`
@@ -105,5 +116,6 @@ Set these keys under `io.github.golaps`:
 - `VaultID`
 - `VaultType`
 - `PasswordLength`
+- `AvoidAmbiguous`
 
 See [profiles/macos/admin_config.mobileconfig](../profiles/macos/admin_config.mobileconfig) for a placeholder profile.

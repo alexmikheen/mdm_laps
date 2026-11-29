@@ -12,13 +12,13 @@ import (
 var ErrPolicyRejected = errors.New("the new password was rejected by the device's password policy")
 
 const (
-	TokenStatusDisabledPrefix        = "DISABLED"
+	TokenStatusDisabledPrefix = "DISABLED"
 	// TokenStatusDisabledCovered reports no Secure Token while a local PRK and escrowed bootstrap token exist.
 	TokenStatusDisabledCovered       = TokenStatusDisabledPrefix + " (MDM recovery covered)"
 	TokenStatusDisabledWrongPassword = TokenStatusDisabledPrefix + " (wrong password streak)"
 	TokenStatusDisabledWindowKilled  = TokenStatusDisabledPrefix + " (window ended early)"
 	// TokenStatusDisabledDeadlock reports that only laps-bridge holds a Secure Token and no stored password fits it.
-	TokenStatusDisabledDeadlock      = TokenStatusDisabledPrefix + " (bridge deadlock)"
+	TokenStatusDisabledDeadlock = TokenStatusDisabledPrefix + " (bridge deadlock)"
 )
 
 // ErrSkipRun ends a preflight check cleanly with exit code 0.
@@ -34,6 +34,17 @@ const LegacyBridgeAdmin = "laps-bridge"
 
 // BridgeEscrow stores the bridge admin password in the vault before GoLAPS creates the account.
 type BridgeEscrow func(ctx context.Context, password string) error
+
+// WindowsOptions configures Windows-specific local administrator provisioning behavior.
+type WindowsOptions struct {
+	HideFromSignIn        bool
+	AllowExistingTakeover bool
+}
+
+// WindowsConfigurator applies Windows-specific options to an OS manager when running on Windows.
+type WindowsConfigurator interface {
+	ConfigureWindows(opts WindowsOptions)
+}
 
 type Manager interface {
 	// Preflight runs safety checks and soft account repairs before GoLAPS accesses the vault.
