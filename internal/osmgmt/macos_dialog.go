@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	authWindowPath      = "/usr/local/bin/golaps_auth"
+	authWindowPath      = "/Library/golaps/golaps_auth"
 	maxPasswordAttempts = 5
 
 	// Escalation thresholds for consecutive wrong-password or killed-window runs.
@@ -47,7 +47,7 @@ const (
 	maxDeferrals     = 3
 	deferralWindow   = 7 * 24 * time.Hour
 	blockScreenAfter = 7
-	backdropPath     = "/usr/local/golaps/backdrop.jpg"
+	backdropPath     = "/Library/golaps/backdrop.jpg"
 	promptStatePath  = "/var/db/golaps/token_prompt.json"
 	windowStartGrace = 20 * time.Second
 	minPromptTime    = 30 * time.Second
@@ -602,7 +602,8 @@ func (m *MacOSManager) openAuthWindow(ctx context.Context, uid, user string, req
 	if err != nil {
 		return nil, fmt.Errorf("the uid of the console user is not a number: %q", uid)
 	}
-	return startPipeWindow(commandContext(ctx, toolLaunchctl, "asuser", uid, toolSudo, "-u", user, authWindowPath), req, m.authSocketPath, numericUID)
+	// Use context.Background so pipeWindow.close ends the window cleanly via stdin EOF before killing its process group.
+	return startPipeWindow(commandContext(context.Background(), toolLaunchctl, "asuser", uid, toolSudo, "-u", user, authWindowPath), req, m.authSocketPath, numericUID)
 }
 
 var screenLockedRe = regexp.MustCompile(`<key>CGSSessionScreenIsLocked</key>\s*<true/>`)
@@ -618,8 +619,23 @@ func (m *MacOSManager) screenLocked(ctx context.Context) bool {
 	return err == nil && sessionLocked(string(out))
 }
 
+func effectiveDialogWait(envVal string) time.Duration {
+	secs, err := strconv.Atoi(strings.TrimSpace(envVal))
+	if err != nil || secs <= 0 {
+		return dialogWait
+	}
+	wait := time.Duration(secs) * time.Second
+	if wait < minPromptTime {
+		return minPromptTime
+	}
+	if wait > maxDialogWait {
+		return maxDialogWait
+	}
+	return wait
+}
+
 func promptTime(ctx context.Context) time.Duration {
-	limit := dialogWait
+	limit := effectiveDialogWait(os.Getenv(dialogWaitEnv))
 	if deadline, ok := ctx.Deadline(); ok {
 		if left := time.Until(deadline) - windowAnswerGrace; left < limit {
 			limit = left
@@ -682,6 +698,11 @@ func (m *MacOSManager) askPassword(ctx context.Context, uid, user string, needAd
 	first, err := window.next(startCtx)
 	cancelStart()
 	if err != nil || first.kind != eventShown {
+		if ctx.Err() != nil {
+			log.Printf("[WARNING] The run ended before the password window appeared for %s (%v). No prompt in this run.\n", user, err)
+			word = reportBudgetEnded
+			return passwordTimeout, counts()
+		}
 		log.Printf("[PROMPT FAILED: window] The window did not appear for %s (%v). No prompt in this run.\n", user, err)
 		windowFailed = true
 		state.WindowFailedRuns++
@@ -721,6 +742,12 @@ func (m *MacOSManager) askPassword(ctx context.Context, uid, user string, needAd
 		return passwordTimeout
 	}
 	budgetEnded := func() passwordOutcome {
+		if errors.Is(context.Cause(ctx), ErrTerminated) {
+			log.Printf("[WARNING] GoLAPS received a termination signal while the password window of %s was open. The prompt returns on the next check-in.\n", user)
+			m.countUnanswered(&state)
+			word = reportBudgetEnded
+			return passwordTimeout
+		}
 		log.Printf("[WARNING] The run budget ended while the password window of %s was open. The prompt returns on the next check-in.\n", user)
 		word = reportBudgetEnded
 		return passwordTimeout

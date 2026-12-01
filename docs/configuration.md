@@ -43,6 +43,15 @@ export LEGACY_ADMIN_PASS="previous-admin-password"
 
 On macOS, GoLAPS also logs runs to `/Library/Logs/golaps.log` and caps the file at 2000 lines. Most MDMs keep only the latest run per device, so this local file preserves run history.
 
+Optional run-budget and macOS prompt timeout settings:
+
+```bash
+# Override the total run budget in seconds (defaults to 3300s, clamped to 60..18000s).
+export LAPS_RUN_BUDGET_SECONDS=260
+# macOS only: override the auth window idle timeout in seconds (defaults to 300s, clamped to 30..3600s).
+export LAPS_DIALOG_WAIT_SECONDS=200
+```
+
 ## 1Password
 
 ```bash

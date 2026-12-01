@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"golaps/internal/config"
 	"golaps/internal/osmgmt"
@@ -16,6 +17,16 @@ import (
 	"golaps/internal/vault"
 	"golaps/internal/version"
 )
+
+const postCancelVaultGrace = 30 * time.Second
+
+// vaultCommitContext gives post-rotation vault commits a short grace window after signal or budget cancellation.
+func vaultCommitContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx.Err() == nil {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), postCancelVaultGrace)
+}
 
 func init() {
 	vault.SetIntegrationVersion(version.Version)
@@ -183,7 +194,10 @@ func RunLAPS(ctx context.Context, cfg *config.Config, osMgr osmgmt.Manager, vaul
 
 	if err := osMgr.EnsureUserAndChangePassword(ctx, cfg.AdminUser, candidates, newPass); err != nil {
 		if errors.Is(err, osmgmt.ErrPolicyRejected) {
-			if clearErr := vaultClient.ClearPendingPassword(ctx, creds, cfg.VaultID); clearErr != nil {
+			clearCtx, cancelClear := vaultCommitContext(ctx)
+			clearErr := vaultClient.ClearPendingPassword(clearCtx, creds, cfg.VaultID)
+			cancelClear()
+			if clearErr != nil {
 				log.Printf("[WARNING] Could not clear the refused pending password: %v — the next run may try it as the current password.\n", clearErr)
 			} else {
 				log.Println("[INFO] Cleared the refused pending password from the vault record.")
@@ -195,11 +209,16 @@ func RunLAPS(ctx context.Context, cfg *config.Config, osMgr osmgmt.Manager, vaul
 	tokenStatus := osMgr.ManageSecureToken(ctx, cfg.AdminUser, newPass, availableCreds)
 
 	log.Println("[INFO] Updating the vault record...")
-	if err := vaultClient.UpsertCredentials(ctx, creds, serialNumber, hostname, cfg.VaultID, cfg.AdminUser, newPass, tokenStatus); err != nil {
-		return vaultFailure(fmt.Errorf("failed to save to Vault: %w", err))
+	commitCtx, cancelCommit := vaultCommitContext(ctx)
+	upsertErr := vaultClient.UpsertCredentials(commitCtx, creds, serialNumber, hostname, cfg.VaultID, cfg.AdminUser, newPass, tokenStatus)
+	cancelCommit()
+	if upsertErr != nil {
+		return vaultFailure(fmt.Errorf("failed to save to Vault: %w", upsertErr))
 	}
 
-	if osMgr.CleanupLegacyAdmin(ctx, cfg.AdminUser) && creds.BridgePassword != "" {
+	if ctx.Err() != nil {
+		log.Println("[INFO] Skipping legacy admin cleanup because the run ended early.")
+	} else if osMgr.CleanupLegacyAdmin(ctx, cfg.AdminUser) && creds.BridgePassword != "" {
 		if err := vaultClient.ClearBridgePassword(ctx, creds, cfg.VaultID); err != nil {
 			log.Printf("[WARNING] Could not remove the escrowed bridge password from the vault record: %v — harmless, the next cleanup retries.\n", err)
 		} else {

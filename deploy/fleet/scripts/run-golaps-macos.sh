@@ -8,7 +8,7 @@
 set -uo pipefail
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 
-LAPS_BINARY="/usr/local/bin/golaps"
+LAPS_BINARY="/Library/golaps/golaps"
 
 # Read Fleet-substituted secrets with single-quoted heredocs to prevent shell expansion.
 LAPS_VAULT_TOKEN=$(cat <<'__GOLAPS_TOKEN_EOF__'
@@ -21,13 +21,28 @@ $FLEET_SECRET_GOLAPS_LEGACY_PASS
 __GOLAPS_LEGACY_EOF__
 )
 
+CHILD_PID=""
+CAFFEINATE_PID=""
+
+forward_signal() {
+    local sig="$1"
+    trap '' INT TERM
+    if [ -n "$CHILD_PID" ]; then
+        kill "-$sig" "$CHILD_PID" 2>/dev/null || true
+        wait "$CHILD_PID" 2>/dev/null || true
+    fi
+}
+
 cleanup() {
     unset LAPS_VAULT_TOKEN
     unset LEGACY_ADMIN_PASS
+    if [ -n "$CAFFEINATE_PID" ]; then
+        kill "$CAFFEINATE_PID" 2>/dev/null || true
+    fi
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'forward_signal INT; exit 130' INT
+trap 'forward_signal TERM; exit 143' TERM
 
 # Check that the binary and every parent directory are root-owned and not group/other writable.
 verify_trusted_binary() {
@@ -70,6 +85,11 @@ if [ "$LEGACY_ADMIN_PASS" = '$''FLEET_SECRET_GOLAPS_LEGACY_PASS' ]; then
     LEGACY_ADMIN_PASS=""
 fi
 
+if [[ "$LAPS_VAULT_TOKEN" == *$'\n'* ]] || [[ "$LAPS_VAULT_TOKEN" == *$'\r'* ]] || [[ "$LEGACY_ADMIN_PASS" == *$'\n'* ]] || [[ "$LEGACY_ADMIN_PASS" == *$'\r'* ]]; then
+    echo "[ERROR] Secrets must not contain line breaks."
+    exit 1
+fi
+
 # Skip rotation on very low battery to avoid state desync during sudden shutdown.
 BATT_INFO=$(pmset -g batt 2>/dev/null || true)
 if grep -qi "Battery Power" <<< "$BATT_INFO" || grep -qi "Discharging" <<< "$BATT_INFO"; then
@@ -88,9 +108,23 @@ fi
 
 echo "[INFO] Starting GoLAPS rotation..."
 
-# Pass secrets over stdin and prevent system sleep during vault calls.
-printf '%s\n%s\n' "$LAPS_VAULT_TOKEN" "$LEGACY_ADMIN_PASS" | /usr/bin/caffeinate -i "$LAPS_BINARY" --secrets-from-stdin
-EXIT_CODE=$?
+# Stay below Fleet Orbit's default 300s script timeout so GoLAPS can save prompt state and commit to the vault.
+export LAPS_RUN_BUDGET_SECONDS="${LAPS_RUN_BUDGET_SECONDS:-260}"
+export LAPS_DIALOG_WAIT_SECONDS="${LAPS_DIALOG_WAIT_SECONDS:-200}"
+
+# Keep the system awake during vault calls without wrapping the GoLAPS child PID.
+/usr/bin/caffeinate -i -w "$$" >/dev/null 2>&1 &
+CAFFEINATE_PID=$!
+
+# Pass secrets over stdin and wait on the background child so SIGTERM forwards immediately to GoLAPS.
+printf '%s\n%s\n' "$LAPS_VAULT_TOKEN" "$LEGACY_ADMIN_PASS" | "$LAPS_BINARY" --secrets-from-stdin &
+CHILD_PID=$!
+unset LAPS_VAULT_TOKEN
+unset LEGACY_ADMIN_PASS
+
+EXIT_CODE=0
+wait "$CHILD_PID" || EXIT_CODE=$?
+CHILD_PID=""
 
 if [ "$EXIT_CODE" -eq 75 ]; then
     echo "[INFO] GoLAPS skipped rotation (exit 75)."

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -203,6 +204,44 @@ func TestEffectiveRunBudgetTakesTheStartupDelayOff(t *testing.T) {
 	}
 }
 
+func TestConfiguredRunBudget(t *testing.T) {
+	for _, tc := range []struct {
+		budgetEnv string
+		delayEnv  string
+		want      time.Duration
+	}{
+		{"", "", runBudget},
+		{"invalid", "600", runBudget - 10*time.Minute},
+		{"0", "", runBudget},
+		{"-10", "", runBudget},
+		{"260", "", 260 * time.Second},
+		{"260", "30", 230 * time.Second},
+		{"30", "", minConfiguredBudget},
+		{"260", "250", minConfiguredBudget},
+		{"99999", "", maxConfiguredBudget},
+	} {
+		if got := configuredRunBudget(tc.budgetEnv, tc.delayEnv); got != tc.want {
+			t.Errorf("configuredRunBudget(%q, %q) = %s, want %s", tc.budgetEnv, tc.delayEnv, got, tc.want)
+		}
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (f failingWriter) Write(p []byte) (int, error) { return 0, f.err }
+
+func TestLogWritersContinuesAfterBrokenPipe(t *testing.T) {
+	var local bytes.Buffer
+	w := logWriters{failingWriter{err: syscall.EPIPE}, &local}
+	n, err := w.Write([]byte("saved line\n"))
+	if err != nil || n != len("saved line\n") {
+		t.Fatalf("Write = (%d, %v), want (%d, nil)", n, err, len("saved line\n"))
+	}
+	if local.String() != "saved line\n" {
+		t.Errorf("local log = %q, want %q", local.String(), "saved line\n")
+	}
+}
+
 func mainFunction(t *testing.T) string {
 	t.Helper()
 	src := readRepoFile(t, "cmd/main.go")
@@ -362,26 +401,48 @@ func readRepoFile(t *testing.T, relPath string) string {
 func TestInstallPathsAgree(t *testing.T) {
 	build := readRepoFile(t, filepath.Join("scripts", "build", "build.sh"))
 	trigger := readRepoFile(t, filepath.Join("scripts", "mdm", "macos", "laps_token.sh"))
+	fleet := readRepoFile(t, filepath.Join("deploy", "fleet", "scripts", "run-golaps-macos.sh"))
 	audit := readRepoFile(t, filepath.Join("scripts", "mdm", "macos", "audit_laps_customapp.sh"))
+	postinstall := readRepoFile(t, filepath.Join("pkg_scripts", "postinstall"))
 	for file, lines := range map[string][]string{
 		"build.sh": {
-			`MAC_BINARY_PATH="/usr/local/bin/golaps"`,
-			`MAC_HELPER_PATH="/usr/local/bin/mac_helper"`,
-			`MAC_AUTH_WINDOW_PATH="/usr/local/bin/golaps_auth"`,
-			`MAC_BACKDROP_PATH="/usr/local/golaps/backdrop.jpg"`,
+			`MAC_BINARY_PATH="/Library/golaps/golaps"`,
+			`MAC_HELPER_PATH="/Library/golaps/mac_helper"`,
+			`MAC_AUTH_WINDOW_PATH="/Library/golaps/golaps_auth"`,
+			`MAC_BACKDROP_PATH="/Library/golaps/backdrop.jpg"`,
 		},
-		"laps_token.sh": {`LAPS_BINARY="/usr/local/bin/golaps"`},
+		"laps_token.sh":       {`LAPS_BINARY="/Library/golaps/golaps"`},
+		"run-golaps-macos.sh": {`LAPS_BINARY="/Library/golaps/golaps"`, `export LAPS_RUN_BUDGET_SECONDS="${LAPS_RUN_BUDGET_SECONDS:-260}"`, `export LAPS_DIALOG_WAIT_SECONDS="${LAPS_DIALOG_WAIT_SECONDS:-200}"`},
 		"audit_laps_customapp.sh": {
-			`BINARY_PATH="/usr/local/bin/golaps"`,
-			`HELPER_PATH="/usr/local/bin/mac_helper"`,
-			`AUTH_WINDOW_PATH="/usr/local/bin/golaps_auth"`,
+			`BINARY_PATH="/Library/golaps/golaps"`,
+			`HELPER_PATH="/Library/golaps/mac_helper"`,
+			`AUTH_WINDOW_PATH="/Library/golaps/golaps_auth"`,
 		},
+		"postinstall": {`NEW_BINARY="$ROOT/Library/golaps/golaps"`},
 	} {
-		text := map[string]string{"build.sh": build, "laps_token.sh": trigger, "audit_laps_customapp.sh": audit}[file]
+		text := map[string]string{
+			"build.sh":                build,
+			"laps_token.sh":           trigger,
+			"run-golaps-macos.sh":     fleet,
+			"audit_laps_customapp.sh": audit,
+			"postinstall":             postinstall,
+		}[file]
 		for _, line := range lines {
 			if !strings.Contains(text, "\n"+line+"\n") {
 				t.Errorf("%s has no line %s", file, line)
 			}
+		}
+	}
+	if !strings.Contains(fleet, "forward_signal TERM") || !strings.Contains(fleet, `wait "$CHILD_PID"`) {
+		t.Error("run-golaps-macos.sh must forward SIGTERM to the background GoLAPS child")
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join("..", "pkg_scripts", "postinstall"))
+		if err != nil {
+			t.Fatalf("cannot stat pkg_scripts/postinstall: %v", err)
+		}
+		if info.Mode().Perm()&0o111 == 0 {
+			t.Errorf("pkg_scripts/postinstall mode = %o, want executable", info.Mode().Perm())
 		}
 	}
 }

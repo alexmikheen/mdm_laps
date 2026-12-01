@@ -30,7 +30,7 @@ See [docs/configuration.md](docs/configuration.md) for full provider configurati
 
 ## macOS Native Auth Window (`golaps_auth`)
 
-On Apple Silicon Macs, the managed administrator account can lack a Secure Token. If a silent grant fails, GoLAPS opens a native **SwiftUI + AppKit** window (`/usr/local/bin/golaps_auth`) instead of `osascript`:
+On Apple Silicon Macs, the managed administrator account can lack a Secure Token. If a silent grant fails, GoLAPS opens a native **SwiftUI + AppKit** window (`/Library/golaps/golaps_auth`) instead of `osascript`:
 
 <p align="center">
   <img src="docs/auth-window-demo.gif" alt="GoLAPS Native macOS Auth Window Demo" width="520">
@@ -38,7 +38,7 @@ On Apple Silicon Macs, the managed administrator account can lack a Secure Token
 
 - **Zero plaintext in stdout or argv**: the window sends the password over a root-owned Unix socket (`/var/run/golaps_auth.sock`). Both sides check peer UID with `getpeereid` and `LOCAL_PEERCRED`.
 - **Phishing-resistant**: GoLAPS compiles all prompt text into the binary. External requests carry only numeric counters and flags.
-- **Controlled escalation**: the window supports deferral budgets (`/var/db/golaps/token_prompt.json`) and screen-block escalation with an optional backdrop (`/usr/local/golaps/backdrop.jpg`). It also tracks wrong-password streaks and integrates with **Admin By Request** ([docs/admin-by-request.md](docs/admin-by-request.md)).
+- **Controlled escalation**: the window supports deferral budgets (`/var/db/golaps/token_prompt.json`) and screen-block escalation with an optional backdrop (`/Library/golaps/backdrop.jpg`). It also tracks wrong-password streaks and integrates with **Admin By Request** ([docs/admin-by-request.md](docs/admin-by-request.md)).
 
 ---
 
@@ -64,7 +64,7 @@ printf '%s\n%s\n' "$LAPS_VAULT_TOKEN" "$LEGACY_ADMIN_PASS" | sudo \
   LAPS_VAULT_TYPE="hashicorp" \
   LAPS_VAULT_ID="laps" \
   VAULT_ADDR="https://vault.example.com" \
-  /usr/local/bin/golaps --secrets-from-stdin
+  /Library/golaps/golaps --secrets-from-stdin
 ```
 
 ---

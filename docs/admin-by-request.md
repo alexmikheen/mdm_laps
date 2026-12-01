@@ -22,4 +22,4 @@ On Windows, the account-management PowerShell script also checks and restores Ad
 
 ## Native Auth Window
 
-GoLAPS uses the native SwiftUI and AppKit binary `/usr/local/bin/golaps_auth` in the console user session instead of `osascript`. GoLAPS compiles all prompt text and optional help links into `auth_window.swift` so external callers cannot inject text. If `helpArticle` is empty, the window omits the help button.
+GoLAPS uses the native SwiftUI and AppKit binary `/Library/golaps/golaps_auth` in the console user session instead of `osascript`. GoLAPS compiles all prompt text and optional help links into `auth_window.swift` so external callers cannot inject text. If `helpArticle` is empty, the window omits the help button.

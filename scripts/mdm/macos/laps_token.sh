@@ -19,7 +19,7 @@ __LEGACY_ADMIN_PASSWORD_OPTIONAL__
 __GOLAPS_LEGACY_EOF__
 )
 
-LAPS_BINARY="/usr/local/bin/golaps"
+LAPS_BINARY="/Library/golaps/golaps"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"

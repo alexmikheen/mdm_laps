@@ -12,7 +12,7 @@ export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 
 LAPS_VAULT_TOKEN="__VAULT_SERVICE_TOKEN__"
 LEGACY_ADMIN_PASS=""
-LAPS_BINARY="/usr/local/bin/golaps"
+LAPS_BINARY="/Library/golaps/golaps"
 
 cleanup() {
     unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS

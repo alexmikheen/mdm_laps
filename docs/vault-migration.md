@@ -83,5 +83,8 @@ See `configs/examples/config.example.env` and `configs/examples/laps_config.yaml
 ## Test Your Configuration
 
 ```bash
+# macOS:
+printf '%s\n\n' "$LAPS_VAULT_TOKEN" | sudo /Library/golaps/golaps --secrets-from-stdin
+# Linux:
 printf '%s\n\n' "$LAPS_VAULT_TOKEN" | sudo /usr/local/bin/golaps --secrets-from-stdin
 ```

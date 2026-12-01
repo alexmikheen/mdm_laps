@@ -1,0 +1,21 @@
+#!/bin/bash
+# Remove legacy files from /usr/local after installing GoLAPS into /Library/golaps.
+
+ROOT="${3%/}"
+NEW_BINARY="$ROOT/Library/golaps/golaps"
+
+if [ ! -x "$NEW_BINARY" ]; then
+    echo "[ERROR] $NEW_BINARY is not present after install. Keeping legacy files."
+    exit 1
+fi
+
+for old in "$ROOT/usr/local/bin/golaps" "$ROOT/usr/local/bin/mac_helper" "$ROOT/usr/local/bin/golaps_auth" "$ROOT/usr/local/golaps/backdrop.jpg" "$ROOT/usr/local/golaps/._backdrop.jpg"; do
+    if [ -e "$old" ] || [ -L "$old" ]; then
+        /bin/rm -f "$old" && echo "[INFO] Removed $old."
+    fi
+done
+
+if [ -d "$ROOT/usr/local/golaps" ]; then
+    /bin/rmdir "$ROOT/usr/local/golaps" 2>/dev/null && echo "[INFO] Removed $ROOT/usr/local/golaps."
+fi
+exit 0

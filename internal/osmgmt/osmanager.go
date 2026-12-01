@@ -30,6 +30,9 @@ var ErrConflict = errors.New("[CONFLICT]")
 // ErrNoTokenHolder stops account recreation when no local account holds a Secure Token.
 var ErrNoTokenHolder = errors.New("[NO TOKEN HOLDER]")
 
+// ErrTerminated signals that an external termination signal ended the run.
+var ErrTerminated = errors.New("terminated by signal")
+
 const LegacyBridgeAdmin = "laps-bridge"
 
 // BridgeEscrow stores the bridge admin password in the vault before GoLAPS creates the account.

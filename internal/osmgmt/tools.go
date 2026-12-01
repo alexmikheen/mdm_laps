@@ -40,7 +40,7 @@ const (
 	toolOpen         = "/usr/bin/open"
 
 	// helperPath is the Swift helper that receives passwords over stdin.
-	helperPath = "/usr/local/bin/mac_helper"
+	helperPath = "/Library/golaps/mac_helper"
 )
 
 const childPath = "PATH=/usr/bin:/bin:/usr/sbin:/sbin"

@@ -46,7 +46,9 @@ type fakeManager struct {
 	verifyErr      error
 	seenVerified   []string
 	// verifyErrAt is the 1-based call that returns verifyErr, and zero means every call returns it.
-	verifyErrAt int
+	verifyErrAt   int
+	onRotate      func()
+	onManageToken func()
 }
 
 func (f *fakeManager) VerifyPassword(ctx context.Context, user, pass string) (bool, error) {
@@ -70,12 +72,18 @@ func (f *fakeManager) EnsureUserAndChangePassword(ctx context.Context, user stri
 	f.seenCandidates = candidates
 	f.rec.record("EnsureUserAndChangePassword")
 	f.rotatedPass = newPass
+	if f.onRotate != nil {
+		f.onRotate()
+	}
 	return f.rotateErr
 }
 
 func (f *fakeManager) ManageSecureToken(ctx context.Context, targetUser, newPass string, availableCreds map[string]string) string {
 	f.rec.record("ManageSecureToken")
 	f.seenCreds = availableCreds
+	if f.onManageToken != nil {
+		f.onManageToken()
+	}
 	if f.tokenStatus == "" {
 		return "ENABLED (Silent - Vault)"
 	}
@@ -110,8 +118,12 @@ type fakeVault struct {
 	savedToken    string
 	bridgePass    string
 	bridgeErr     error
-	confirmedLive string
-	confirmErr    error
+	confirmedLive   string
+	confirmErr      error
+	upsertCtxErr    error
+	upsertDeadline  bool
+	clearCtxErr     error
+	clearDeadline   bool
 }
 
 func (f *fakeVault) ConfirmLivePassword(ctx context.Context, creds *vault.Credentials, deviceID, hostname, vaultID, login, live string) error {
@@ -142,6 +154,8 @@ func (f *fakeVault) StagePendingPassword(ctx context.Context, creds *vault.Crede
 
 func (f *fakeVault) UpsertCredentials(ctx context.Context, creds *vault.Credentials, deviceID, hostname, vaultID, newLogin, newPassword, tokenStatus string) error {
 	f.rec.record("UpsertCredentials")
+	f.upsertCtxErr = ctx.Err()
+	_, f.upsertDeadline = ctx.Deadline()
 	f.savedPass = newPassword
 	f.savedToken = tokenStatus
 	return f.upsertErr
@@ -149,6 +163,8 @@ func (f *fakeVault) UpsertCredentials(ctx context.Context, creds *vault.Credenti
 
 func (f *fakeVault) ClearPendingPassword(ctx context.Context, creds *vault.Credentials, vaultID string) error {
 	f.rec.record("ClearPendingPassword")
+	f.clearCtxErr = ctx.Err()
+	_, f.clearDeadline = ctx.Deadline()
 	return nil
 }
 
@@ -802,5 +818,61 @@ func TestRunLAPSWindowsPolicyRejectedClearsPending(t *testing.T) {
 	}
 	if rec.indexOf("UpsertCredentials") != -1 {
 		t.Fatalf("UpsertCredentials must not run after policy rejection, calls=%v", rec.calls)
+	}
+}
+
+func TestRunLAPSCommitsVaultAfterSignalCancellationDuringTokenPrompt(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+
+	rec := &recorder{}
+	mgr := &fakeManager{
+		rec:         rec,
+		tokenStatus: osmgmt.TokenStatusDisabledCovered,
+		onManageToken: func() {
+			cancel(osmgmt.ErrTerminated)
+		},
+	}
+	v := &fakeVault{rec: rec, creds: &vault.Credentials{ItemID: "item1", OldPassword: "recorded"}}
+
+	if err := RunLAPS(ctx, testConfig(), mgr, v); err != nil {
+		t.Fatalf("RunLAPS returned error: %v", err)
+	}
+	if rec.indexOf("UpsertCredentials") == -1 {
+		t.Fatalf("UpsertCredentials did not run after signal cancel: %v", rec.calls)
+	}
+	if v.upsertCtxErr != nil || !v.upsertDeadline {
+		t.Errorf("UpsertCredentials ctx err=%v hasDeadline=%v, want nil with bounded grace deadline", v.upsertCtxErr, v.upsertDeadline)
+	}
+	if v.savedPass != mgr.rotatedPass {
+		t.Errorf("savedPass = %q, want rotated password %q", v.savedPass, mgr.rotatedPass)
+	}
+	if rec.indexOf("CleanupLegacyAdmin") != -1 {
+		t.Errorf("CleanupLegacyAdmin ran after cancellation: %v", rec.calls)
+	}
+}
+
+func TestRunLAPSClearsPendingWithGraceContextWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+
+	rec := &recorder{}
+	mgr := &fakeManager{
+		rec:       rec,
+		rotateErr: fmt.Errorf("policy rejected: %w", osmgmt.ErrPolicyRejected),
+		onRotate: func() {
+			cancel(osmgmt.ErrTerminated)
+		},
+	}
+	v := &fakeVault{rec: rec, creds: &vault.Credentials{ItemID: "item1", OldPassword: "recorded"}}
+
+	if err := RunLAPS(ctx, testConfig(), mgr, v); !errors.Is(err, osmgmt.ErrPolicyRejected) {
+		t.Fatalf("RunLAPS err = %v, want ErrPolicyRejected", err)
+	}
+	if rec.indexOf("ClearPendingPassword") == -1 {
+		t.Fatalf("ClearPendingPassword did not run: %v", rec.calls)
+	}
+	if v.clearCtxErr != nil || !v.clearDeadline {
+		t.Errorf("ClearPendingPassword ctx err=%v hasDeadline=%v, want nil with bounded grace deadline", v.clearCtxErr, v.clearDeadline)
 	}
 }

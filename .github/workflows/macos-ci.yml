@@ -10,6 +10,8 @@ on:
       - 'cmd/**'
       - 'internal/**'
       - 'scripts/**'
+      - 'pkg_scripts/**'
+      - 'assets/**'
       - 'deploy/fleet/**'
       - 'profiles/**'
       - 'go.mod'
@@ -20,6 +22,8 @@ on:
       - 'cmd/**'
       - 'internal/**'
       - 'scripts/**'
+      - 'pkg_scripts/**'
+      - 'assets/**'
       - 'deploy/fleet/**'
       - 'profiles/**'
       - 'go.mod'
@@ -49,7 +53,7 @@ jobs:
 
       - name: Lint shell scripts and mobileconfig
         run: |
-          bash -n scripts/build/build.sh scripts/mdm/macos/*.sh deploy/fleet/scripts/run-golaps-macos.sh
+          bash -n scripts/build/build.sh pkg_scripts/postinstall scripts/mdm/macos/*.sh deploy/fleet/scripts/run-golaps-macos.sh
           plutil -lint profiles/macos/admin_config.mobileconfig
 
       - name: Build macOS .pkg and verify clean BOM, signing, and installation
@@ -65,21 +69,22 @@ jobs:
           fi
 
           sudo installer -pkg "$PKG" -target /
-          for bin in /usr/local/bin/golaps /usr/local/bin/mac_helper /usr/local/bin/golaps_auth; do
+          test -f /Library/golaps/backdrop.jpg || { echo "::error::/Library/golaps/backdrop.jpg missing after install"; exit 1; }
+          for bin in /Library/golaps/golaps /Library/golaps/mac_helper /Library/golaps/golaps_auth; do
             SIG=$(codesign -dvvv "$bin" 2>&1)
             echo "$SIG" | grep -E "Identifier=|flags="
             echo "$SIG" | grep -q "runtime" || { echo "::error::$bin missing Hardened Runtime flag"; exit 1; }
           done
 
-          if strings /usr/local/bin/golaps | grep -q "/Users/runner"; then
+          if strings /Library/golaps/golaps | grep -q "/Users/runner"; then
             echo "::error::golaps leaked build runner paths (-trimpath failed)"
             exit 1
           fi
-          if strings /usr/local/bin/golaps_auth | grep -q "LAPS_TEST_AUTH_SOCKET"; then
+          if strings /Library/golaps/golaps_auth | grep -q "LAPS_TEST_AUTH_SOCKET"; then
             echo "::error::golaps_auth contains test-only LAPS_TEST_AUTH_SOCKET symbol"
             exit 1
           fi
 
-          CAPS=$(/usr/local/bin/golaps --capabilities)
+          CAPS=$(/Library/golaps/golaps --capabilities)
           echo "Capabilities: $CAPS"
           [[ "$CAPS" == *"recreate-locked"* ]] || { echo "::error::Missing recreate-locked capability"; exit 1; }

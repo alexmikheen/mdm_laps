@@ -3,12 +3,12 @@
 
 - name: GoLAPS - macOS binary installed
   platform: darwin
-  description: Verify that the GoLAPS binary is installed at /usr/local/bin/golaps.
+  description: Verify that the GoLAPS binary is installed at /Library/golaps/golaps.
   resolution: Install the GoLAPS macOS package from Fleet software packages.
   critical: false
   query: >-
     SELECT 1 FROM file
-    WHERE path = '/usr/local/bin/golaps' AND type = 'regular';
+    WHERE path = '/Library/golaps/golaps' AND type = 'regular';
 
 - name: GoLAPS - macOS managed admin holds Secure Token and rotated recently
   platform: darwin
