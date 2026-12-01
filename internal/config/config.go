@@ -293,12 +293,15 @@ func getConfigValueBool(ctx context.Context, src sources, key, envName string, f
 			if val, err := strconv.ParseBool(envVal); err == nil {
 				return val
 			}
+			log.Printf("[WARNING] Invalid boolean value %q for %s; falling back.\n", envVal, envName)
 		}
 	}
 	if valStr, ok := src.preference(ctx, key); ok {
-		if val, err := strconv.ParseBool(strings.TrimSpace(valStr)); err == nil {
+		trimmed := strings.TrimSpace(valStr)
+		if val, err := strconv.ParseBool(trimmed); err == nil {
 			return val
 		}
+		log.Printf("[WARNING] Invalid boolean value %q for managed preference %s; using %t.\n", trimmed, key, fallback)
 	}
 	return fallback
 }

@@ -318,7 +318,7 @@ func TestWindowsFailClosedRejectsUnrelatedExistingAccount(t *testing.T) {
 
 func TestWindowsFlagNormalizationAndPreservation(t *testing.T) {
 	const customExtraFlag uint32 = 0x0088 // e.g. UF_HOMEDIR_REQUIRED | UF_ENCRYPTED_TEXT_PASSWORD_ALLOWED
-	initialFlags := ufScript | ufNormalAccount | ufAccountDisable | ufLockout | customExtraFlag
+	initialFlags := ufScript | ufAccountDisable | ufLockout | ufPasswdNotReqd | ufSmartcardRequired | customExtraFlag
 
 	var gotFlags uint32
 	setFlagsCalled := false
@@ -341,8 +341,11 @@ func TestWindowsFlagNormalizationAndPreservation(t *testing.T) {
 	if !setFlagsCalled {
 		t.Fatal("expected SetUserFlags to be called")
 	}
-	if gotFlags&(ufAccountDisable|ufLockout) != 0 {
-		t.Fatalf("disable/lockout bits were not cleared: %#x", gotFlags)
+	if gotFlags&(ufAccountDisable|ufLockout|ufPasswdNotReqd|ufSmartcardRequired) != 0 {
+		t.Fatalf("disable/lockout/passwd-not-reqd/smartcard bits were not cleared: %#x", gotFlags)
+	}
+	if gotFlags&ufNormalAccount == 0 {
+		t.Fatalf("ufNormalAccount was not set: %#x", gotFlags)
 	}
 	if gotFlags&ufDontExpirePasswd == 0 || gotFlags&ufPasswdCantChange == 0 {
 		t.Fatalf("required password flags missing: %#x", gotFlags)
@@ -542,6 +545,65 @@ func TestWindowsVerifyPasswordAndLogonUserClassification(t *testing.T) {
 	if !ok || err != nil {
 		t.Fatalf("VerifyPassword(correct) = (%v, %v), want (true, nil)", ok, err)
 	}
+}
+
+func TestWindowsVerifyLogonWithFallback(t *testing.T) {
+	t.Run("network denied falls back to interactive", func(t *testing.T) {
+		var tried []uint32
+		ok, err := verifyLogonWithFallback(func(logonType uint32) (bool, uint32, error) {
+			tried = append(tried, logonType)
+			if logonType == logon32LogonNetwork {
+				return false, errorLogonTypeNotGranted, syscall.Errno(errorLogonTypeNotGranted)
+			}
+			return true, 0, nil
+		})
+		if !ok || err != nil {
+			t.Fatalf("got (%v, %v), want (true, nil)", ok, err)
+		}
+		if len(tried) != 2 || tried[0] != logon32LogonNetwork || tried[1] != logon32LogonInteractive {
+			t.Fatalf("tried = %v, want [%d %d]", tried, logon32LogonNetwork, logon32LogonInteractive)
+		}
+	})
+
+	t.Run("network and interactive denied falls back to batch", func(t *testing.T) {
+		var tried []uint32
+		ok, err := verifyLogonWithFallback(func(logonType uint32) (bool, uint32, error) {
+			tried = append(tried, logonType)
+			if logonType == logon32LogonBatch {
+				return true, 0, nil
+			}
+			return false, errorLogonTypeNotGranted, syscall.Errno(errorLogonTypeNotGranted)
+		})
+		if !ok || err != nil {
+			t.Fatalf("got (%v, %v), want (true, nil)", ok, err)
+		}
+		if len(tried) != 3 || tried[2] != logon32LogonBatch {
+			t.Fatalf("tried = %v, want network -> interactive -> batch", tried)
+		}
+	})
+
+	t.Run("wrong password stops without extra logon types", func(t *testing.T) {
+		var tried []uint32
+		ok, err := verifyLogonWithFallback(func(logonType uint32) (bool, uint32, error) {
+			tried = append(tried, logonType)
+			return false, errorLogonFailure, syscall.Errno(errorLogonFailure)
+		})
+		if ok || err != nil {
+			t.Fatalf("got (%v, %v), want (false, nil)", ok, err)
+		}
+		if len(tried) != 1 || tried[0] != logon32LogonNetwork {
+			t.Fatalf("tried = %v, want only network logon", tried)
+		}
+	})
+
+	t.Run("all logon types denied surfaces 1385 error", func(t *testing.T) {
+		ok, err := verifyLogonWithFallback(func(logonType uint32) (bool, uint32, error) {
+			return false, errorLogonTypeNotGranted, syscall.Errno(errorLogonTypeNotGranted)
+		})
+		if ok || err == nil || !strings.Contains(err.Error(), "1385") {
+			t.Fatalf("got (%v, %v), want 1385 error", ok, err)
+		}
+	})
 }
 
 func buildRawSMBIOSBuffer(major, minor byte, serial string, uuidBytes [16]byte) []byte {

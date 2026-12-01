@@ -20,12 +20,15 @@ import (
 
 const postCancelVaultGrace = 30 * time.Second
 
-// vaultCommitContext gives post-rotation vault commits a short grace window after signal or budget cancellation.
+// vaultCommitContext gives post-rotation vault commits a short grace window after cancellation or near deadline.
 func vaultCommitContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx.Err() == nil {
-		return ctx, func() {}
+	if ctx.Err() != nil {
+		return context.WithTimeout(context.WithoutCancel(ctx), postCancelVaultGrace)
 	}
-	return context.WithTimeout(context.WithoutCancel(ctx), postCancelVaultGrace)
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < postCancelVaultGrace {
+		return context.WithTimeout(context.WithoutCancel(ctx), postCancelVaultGrace)
+	}
+	return ctx, func() {}
 }
 
 func init() {

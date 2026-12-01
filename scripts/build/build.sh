@@ -17,7 +17,6 @@ MAC_HELPER_PATH="/Library/golaps/mac_helper"
 MAC_AUTH_WINDOW_PATH="/Library/golaps/golaps_auth"
 MAC_BACKDROP_PATH="/Library/golaps/backdrop.jpg"
 BACKDROP_SOURCE="assets/backdrop.jpg"
-PKG_SCRIPTS_DIR="pkg_scripts"
 
 log_message() {
     local message="$1"
@@ -260,7 +259,6 @@ fi
 [ -f "$PAYLOAD_ROOT$MAC_BINARY_PATH" ] || log_error_and_exit "Payload is missing $MAC_BINARY_PATH — the audit script would never pass."
 [ -f "$PAYLOAD_ROOT$MAC_HELPER_PATH" ] || log_error_and_exit "Payload is missing $MAC_HELPER_PATH. The audit script would never pass."
 [ -f "$PAYLOAD_ROOT$MAC_AUTH_WINDOW_PATH" ] || log_error_and_exit "Payload is missing $MAC_AUTH_WINDOW_PATH. The audit script would never pass."
-[ -x "$PKG_SCRIPTS_DIR/postinstall" ] || log_error_and_exit "$PKG_SCRIPTS_DIR/postinstall is missing or not executable."
 
 # Sign macOS binaries with explicit bundle IDs and Hardened Runtime.
 # Set CODESIGN_IDENTITY and INSTALLER_IDENTITY for production MDM releases.
@@ -297,11 +295,11 @@ log_message "Packaging macOS binaries into .pkg..."
 PKG_OUT="$RELEASE_DIR/golaps_v${VERSION}.pkg"
 if command -v pkgbuild &> /dev/null; then
     if [ -n "${INSTALLER_IDENTITY:-}" ]; then
-        COPYFILE_DISABLE=1 pkgbuild --root "$STAGE_ROOT" --scripts "$PKG_SCRIPTS_DIR" --install-location /Library --ownership recommended --identifier "$PKG_IDENTIFIER" --version "$VERSION" "$RELEASE_DIR/golaps_v${VERSION}_unsigned.pkg" > /dev/null 2>&1 || log_error_and_exit "pkgbuild failed!"
+        COPYFILE_DISABLE=1 pkgbuild --root "$STAGE_ROOT" --install-location /Library --ownership recommended --identifier "$PKG_IDENTIFIER" --version "$VERSION" "$RELEASE_DIR/golaps_v${VERSION}_unsigned.pkg" > /dev/null 2>&1 || log_error_and_exit "pkgbuild failed!"
         productsign --sign "$INSTALLER_IDENTITY" --timestamp "$RELEASE_DIR/golaps_v${VERSION}_unsigned.pkg" "$PKG_OUT" || log_error_and_exit "productsign failed!"
         rm -f "$RELEASE_DIR/golaps_v${VERSION}_unsigned.pkg"
     else
-        COPYFILE_DISABLE=1 pkgbuild --root "$STAGE_ROOT" --scripts "$PKG_SCRIPTS_DIR" --install-location /Library --ownership recommended --identifier "$PKG_IDENTIFIER" --version "$VERSION" "$PKG_OUT" > /dev/null 2>&1 || log_error_and_exit "pkgbuild failed!"
+        COPYFILE_DISABLE=1 pkgbuild --root "$STAGE_ROOT" --install-location /Library --ownership recommended --identifier "$PKG_IDENTIFIER" --version "$VERSION" "$PKG_OUT" > /dev/null 2>&1 || log_error_and_exit "pkgbuild failed!"
     fi
 else
     log_error_and_exit "'pkgbuild' command not found. This script must be run on macOS to generate the .pkg file."

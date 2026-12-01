@@ -4,7 +4,9 @@
 package config
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"strings"
 	"testing"
 )
@@ -181,5 +183,41 @@ func TestLoadBoolOptionsManagedPreferenceAndPrecedence(t *testing.T) {
 	}
 	if !cfg.AllowExistingTakeover {
 		t.Errorf("AllowExistingTakeover = false, want true (from managed preference)")
+	}
+}
+
+func TestLoadBoolOptionsLogsWarningOnInvalidValue(t *testing.T) {
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+
+	src := baseTestSources(map[string]string{
+		"LAPS_ADMIN_USER":       "localadmin",
+		"LAPS_VAULT_ID":         "vault-123",
+		"LAPS_VAULT_TYPE":       "onepassword",
+		"LAPS_VAULT_TOKEN":      "tok_abc",
+		"LAPS_HIDE_FROM_SIGNIN": "yes",
+	})
+	src.preference = func(_ context.Context, key string) (string, bool) {
+		if key == "AvoidAmbiguous" {
+			return "truu", true
+		}
+		return "", false
+	}
+
+	cfg, err := load(context.Background(), src)
+	if err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	if cfg.HideFromSignIn || cfg.AvoidAmbiguous {
+		t.Fatalf("invalid bool values should default false, got HideFromSignIn=%v AvoidAmbiguous=%v", cfg.HideFromSignIn, cfg.AvoidAmbiguous)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, `[WARNING] Invalid boolean value "yes" for LAPS_HIDE_FROM_SIGNIN`) {
+		t.Errorf("missing env warning in log: %s", logged)
+	}
+	if !strings.Contains(logged, `[WARNING] Invalid boolean value "truu" for managed preference AvoidAmbiguous`) {
+		t.Errorf("missing preference warning in log: %s", logged)
 	}
 }

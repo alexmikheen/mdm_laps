@@ -20,12 +20,14 @@ const (
 	managedWindowsAccountComment = "GoLAPS managed local administrator"
 
 	// Windows user account control flags (lmaccess.h).
-	ufScript           uint32 = 0x0001
-	ufAccountDisable   uint32 = 0x0002
-	ufLockout          uint32 = 0x0010
-	ufPasswdCantChange uint32 = 0x0040
-	ufNormalAccount    uint32 = 0x0200
-	ufDontExpirePasswd uint32 = 0x10000
+	ufScript            uint32 = 0x0001
+	ufAccountDisable    uint32 = 0x0002
+	ufLockout           uint32 = 0x0010
+	ufPasswdNotReqd     uint32 = 0x0020
+	ufPasswdCantChange  uint32 = 0x0040
+	ufNormalAccount     uint32 = 0x0200
+	ufDontExpirePasswd  uint32 = 0x10000
+	ufSmartcardRequired uint32 = 0x40000
 
 	defaultWindowsUserFlags = ufScript | ufNormalAccount | ufDontExpirePasswd | ufPasswdCantChange
 
@@ -39,11 +41,14 @@ const (
 	errorPasswordRestriction uint32 = 1325 // ERROR_PASSWORD_RESTRICTION
 	errorLogonFailure        uint32 = 1326 // ERROR_LOGON_FAILURE
 	errorMemberInAlias       uint32 = 1378 // ERROR_MEMBER_IN_ALIAS
+	errorLogonTypeNotGranted uint32 = 1385 // ERROR_LOGON_TYPE_NOT_GRANTED
 	nerrUserNotFound         uint32 = 2221 // NERR_UserNotFound
 	nerrPasswordTooShort     uint32 = 2245 // NERR_PasswordTooShort
 
-	logon32LogonNetwork    uint32 = 3 // LOGON32_LOGON_NETWORK
-	logon32ProviderDefault uint32 = 0 // LOGON32_PROVIDER_DEFAULT
+	logon32LogonInteractive uint32 = 2 // LOGON32_LOGON_INTERACTIVE
+	logon32LogonNetwork     uint32 = 3 // LOGON32_LOGON_NETWORK
+	logon32LogonBatch       uint32 = 4 // LOGON32_LOGON_BATCH
+	logon32ProviderDefault  uint32 = 0 // LOGON32_PROVIDER_DEFAULT
 
 	logonUIHiddenAccountsKey = `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList`
 
@@ -157,7 +162,7 @@ func wrapWindowsPasswordOpError(op string, passwordLen int, err error) error {
 }
 
 func normalizeWindowsUserFlags(current uint32) uint32 {
-	return (current &^ (ufAccountDisable | ufLockout)) | ufDontExpirePasswd | ufPasswdCantChange
+	return (current &^ (ufAccountDisable | ufLockout | ufPasswdNotReqd | ufSmartcardRequired)) | ufNormalAccount | ufDontExpirePasswd | ufPasswdCantChange
 }
 
 func addUserToAdministratorsWith(
@@ -180,6 +185,26 @@ func addUserToAdministratorsWith(
 		return fmt.Errorf("adding %s to %s (win32 code %d): %w", username, groupName, code, err)
 	}
 	return fmt.Errorf("adding %s to %s failed with win32 code %d", username, groupName, code)
+}
+
+var windowsLogonTypes = []uint32{
+	logon32LogonNetwork,
+	logon32LogonInteractive,
+	logon32LogonBatch,
+}
+
+// verifyLogonWithFallback retries with interactive and batch logon when policy denies network logon (1385).
+func verifyLogonWithFallback(attempt func(logonType uint32) (bool, uint32, error)) (bool, error) {
+	var succeeded bool
+	var code uint32
+	var callErr error
+	for _, logonType := range windowsLogonTypes {
+		succeeded, code, callErr = attempt(logonType)
+		if succeeded || code != errorLogonTypeNotGranted {
+			return classifyLogonUserResult(succeeded, code, callErr)
+		}
+	}
+	return classifyLogonUserResult(succeeded, code, callErr)
 }
 
 func classifyLogonUserResult(succeeded bool, code uint32, callErr error) (bool, error) {

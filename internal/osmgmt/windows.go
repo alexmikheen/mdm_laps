@@ -102,7 +102,7 @@ func (realWinAPI) LookupUser(username string) (*winUser, error) {
 		}()
 	}
 
-	switch uint32(ret) {
+	switch code := uint32(ret); code {
 	case 0:
 		if buf == nil {
 			return nil, errors.New("NetUserGetInfo returned no data")
@@ -115,7 +115,7 @@ func (realWinAPI) LookupUser(username string) (*winUser, error) {
 	case nerrUserNotFound:
 		return nil, nil
 	default:
-		return nil, fmt.Errorf("NetUserGetInfo(%s): %w", username, windows.Errno(ret))
+		return nil, fmt.Errorf("NetUserGetInfo(%s): %w", username, windows.Errno(code))
 	}
 }
 
@@ -148,11 +148,13 @@ func (realWinAPI) CreateUser(username, password, comment string, flags uint32) e
 		uintptr(unsafe.Pointer(&info)),
 		0,
 	)
+	runtime.KeepAlive(namePtr)
+	runtime.KeepAlive(commentPtr)
 	runtime.KeepAlive(&info)
 	runtime.KeepAlive(passUTF16)
 
-	if ret != 0 {
-		return windowsAccountError(fmt.Sprintf("NetUserAdd(%s)", username), uint32(ret), windows.Errno(ret), len(password))
+	if code := uint32(ret); code != 0 {
+		return windowsAccountError(fmt.Sprintf("NetUserAdd(%s)", username), code, windows.Errno(code), len(password))
 	}
 	return nil
 }
@@ -180,8 +182,8 @@ func (realWinAPI) SetUserPassword(username, password string) error {
 	runtime.KeepAlive(&info)
 	runtime.KeepAlive(passUTF16)
 
-	if ret != 0 {
-		return windowsAccountError(fmt.Sprintf("NetUserSetInfo(%s, level 1003)", username), uint32(ret), windows.Errno(ret), len(password))
+	if code := uint32(ret); code != 0 {
+		return windowsAccountError(fmt.Sprintf("NetUserSetInfo(%s, level 1003)", username), code, windows.Errno(code), len(password))
 	}
 	return nil
 }
@@ -205,10 +207,11 @@ func (realWinAPI) SetUserComment(username, comment string) error {
 		0,
 	)
 	runtime.KeepAlive(namePtr)
+	runtime.KeepAlive(commentPtr)
 	runtime.KeepAlive(&info)
 
-	if ret != 0 {
-		return fmt.Errorf("NetUserSetInfo(%s, level 1007): %w", username, windows.Errno(ret))
+	if code := uint32(ret); code != 0 {
+		return fmt.Errorf("NetUserSetInfo(%s, level 1007): %w", username, windows.Errno(code))
 	}
 	return nil
 }
@@ -230,8 +233,8 @@ func (realWinAPI) SetUserFlags(username string, flags uint32) error {
 	runtime.KeepAlive(namePtr)
 	runtime.KeepAlive(&info)
 
-	if ret != 0 {
-		return fmt.Errorf("NetUserSetInfo(%s, level 1008): %w", username, windows.Errno(ret))
+	if code := uint32(ret); code != 0 {
+		return fmt.Errorf("NetUserSetInfo(%s, level 1008): %w", username, windows.Errno(code))
 	}
 	return nil
 }
@@ -267,12 +270,14 @@ func netLocalGroupAddMember(groupName, username string) (uint32, error) {
 		1,
 	)
 	runtime.KeepAlive(groupPtr)
+	runtime.KeepAlive(memberPtr)
 	runtime.KeepAlive(&member)
 
-	if ret == 0 {
+	code := uint32(ret)
+	if code == 0 {
 		return 0, nil
 	}
-	return uint32(ret), windows.Errno(ret)
+	return code, windows.Errno(code)
 }
 
 func (realWinAPI) AddUserToAdministrators(username string) error {
@@ -294,34 +299,35 @@ func (realWinAPI) LogonUser(username, password string) (bool, error) {
 	}
 	defer clear(passUTF16)
 
-	var token windows.Handle
-	r1, _, callErr := procLogonUserW.Call(
-		uintptr(unsafe.Pointer(userPtr)),
-		uintptr(unsafe.Pointer(domainPtr)),
-		uintptr(unsafe.Pointer(&passUTF16[0])),
-		uintptr(logon32LogonNetwork),
-		uintptr(logon32ProviderDefault),
-		uintptr(unsafe.Pointer(&token)),
-	)
-	runtime.KeepAlive(userPtr)
-	runtime.KeepAlive(domainPtr)
-	runtime.KeepAlive(passUTF16)
-	runtime.KeepAlive(&token)
+	return verifyLogonWithFallback(func(logonType uint32) (bool, uint32, error) {
+		var token windows.Handle
+		r1, _, callErr := procLogonUserW.Call(
+			uintptr(unsafe.Pointer(userPtr)),
+			uintptr(unsafe.Pointer(domainPtr)),
+			uintptr(unsafe.Pointer(&passUTF16[0])),
+			uintptr(logonType),
+			uintptr(logon32ProviderDefault),
+			uintptr(unsafe.Pointer(&token)),
+		)
+		runtime.KeepAlive(userPtr)
+		runtime.KeepAlive(domainPtr)
+		runtime.KeepAlive(passUTF16)
+		runtime.KeepAlive(&token)
 
-	if token != 0 && token != windows.InvalidHandle {
-		_ = windows.CloseHandle(token)
-	}
+		if token != 0 && token != windows.InvalidHandle {
+			_ = windows.CloseHandle(token)
+		}
+		if r1 != 0 {
+			return true, 0, nil
+		}
 
-	if r1 != 0 {
-		return classifyLogonUserResult(true, 0, nil)
-	}
-
-	var code uint32
-	var errno syscall.Errno
-	if errors.As(callErr, &errno) {
-		code = uint32(errno)
-	}
-	return classifyLogonUserResult(false, code, callErr)
+		var code uint32
+		var errno syscall.Errno
+		if errors.As(callErr, &errno) {
+			code = uint32(errno)
+		}
+		return false, code, callErr
+	})
 }
 
 func (realWinAPI) HideFromSignInScreen(username string) error {
@@ -354,7 +360,7 @@ func readWMISerialCandidates() (windowsSerialCandidates, error) {
 		case uint32(windows.S_FALSE):
 			defer ole.CoUninitialize()
 		case uint32(windows.RPC_E_CHANGED_MODE):
-			// COM already initialized with a different apartment model; safe to query without uninitializing.
+			// COM already initialized with a different apartment model. Query without uninitializing.
 		default:
 			return windowsSerialCandidates{}, fmt.Errorf("CoInitializeEx: %w", err)
 		}

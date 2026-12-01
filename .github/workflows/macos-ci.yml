@@ -10,7 +10,6 @@ on:
       - 'cmd/**'
       - 'internal/**'
       - 'scripts/**'
-      - 'pkg_scripts/**'
       - 'assets/**'
       - 'deploy/fleet/**'
       - 'profiles/**'
@@ -22,7 +21,6 @@ on:
       - 'cmd/**'
       - 'internal/**'
       - 'scripts/**'
-      - 'pkg_scripts/**'
       - 'assets/**'
       - 'deploy/fleet/**'
       - 'profiles/**'
@@ -53,7 +51,7 @@ jobs:
 
       - name: Lint shell scripts and mobileconfig
         run: |
-          bash -n scripts/build/build.sh pkg_scripts/postinstall scripts/mdm/macos/*.sh deploy/fleet/scripts/run-golaps-macos.sh
+          bash -n scripts/build/build.sh scripts/mdm/macos/*.sh deploy/fleet/scripts/run-golaps-macos.sh
           plutil -lint profiles/macos/admin_config.mobileconfig
 
       - name: Build macOS .pkg and verify clean BOM, signing, and installation

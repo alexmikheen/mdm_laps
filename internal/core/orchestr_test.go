@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"golaps/internal/config"
 	"golaps/internal/osmgmt"
@@ -874,5 +875,31 @@ func TestRunLAPSClearsPendingWithGraceContextWhenCanceled(t *testing.T) {
 	}
 	if v.clearCtxErr != nil || !v.clearDeadline {
 		t.Errorf("ClearPendingPassword ctx err=%v hasDeadline=%v, want nil with bounded grace deadline", v.clearCtxErr, v.clearDeadline)
+	}
+}
+
+func TestVaultCommitContextExtendsNearDeadline(t *testing.T) {
+	nearCtx, cancelNear := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelNear()
+
+	commitCtx, cancelCommit := vaultCommitContext(nearCtx)
+	defer cancelCommit()
+	deadline, ok := commitCtx.Deadline()
+	if !ok {
+		t.Fatal("near-deadline commit context has no deadline")
+	}
+	if remaining := time.Until(deadline); remaining < 20*time.Second {
+		t.Errorf("near-deadline commit context remaining = %s, want ~%s", remaining, postCancelVaultGrace)
+	}
+
+	plentyCtx, cancelPlenty := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancelPlenty()
+	origDeadline, _ := plentyCtx.Deadline()
+
+	keptCtx, cancelKept := vaultCommitContext(plentyCtx)
+	defer cancelKept()
+	keptDeadline, ok := keptCtx.Deadline()
+	if !ok || !keptDeadline.Equal(origDeadline) {
+		t.Errorf("plenty-of-time commit context deadline = %v (ok=%v), want original %v", keptDeadline, ok, origDeadline)
 	}
 }

@@ -287,14 +287,15 @@ func TestTriggerScriptStaysThin(t *testing.T) {
 	for _, required := range []string{
 		`__VAULT_SERVICE_TOKEN_OPTIONAL__`, `__LEGACY_ADMIN_PASSWORD_OPTIONAL__`, "exit 0", `"$LAPS_BINARY" --capabilities`, `*" preflight "*`, `*" secrets-stdin "*`,
 		`"$LAPS_BINARY" --secrets-from-stdin`, `/usr/bin/env -i /usr/bin/caffeinate -i /bin/sleep "$DELAY"`,
-		`printf '%s\n%s\n' "$LAPS_VAULT_TOKEN" "$LEGACY_ADMIN_PASS" |`,
+		`printf '%s\n%s\n' "$GOLAPS_SECRET_TOKEN" "$GOLAPS_SECRET_LEGACY" |`,
 		`cat <<'__GOLAPS_TOKEN_EOF__'`, `cat <<'__GOLAPS_LEGACY_EOF__'`,
+		`unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS`, `forward_signal TERM`, `wait "$CHILD_PID"`,
 	} {
 		if !strings.Contains(script, required) {
 			t.Errorf("laps_token.sh lost %q", required)
 		}
 	}
-	for _, forbidden := range []string{`export LAPS_VAULT_TOKEN=`, `export LEGACY_ADMIN_PASS=`} {
+	for _, forbidden := range []string{`export LAPS_VAULT_TOKEN=`, `export LEGACY_ADMIN_PASS=`, `export GOLAPS_SECRET_TOKEN=`, `export GOLAPS_SECRET_LEGACY=`} {
 		if strings.Contains(script, forbidden) {
 			t.Errorf("laps_token.sh exports a secret at assignment: %q", forbidden)
 		}
@@ -401,9 +402,9 @@ func readRepoFile(t *testing.T, relPath string) string {
 func TestInstallPathsAgree(t *testing.T) {
 	build := readRepoFile(t, filepath.Join("scripts", "build", "build.sh"))
 	trigger := readRepoFile(t, filepath.Join("scripts", "mdm", "macos", "laps_token.sh"))
+	minimal := readRepoFile(t, filepath.Join("scripts", "mdm", "macos", "laps_token_minimal.sh"))
 	fleet := readRepoFile(t, filepath.Join("deploy", "fleet", "scripts", "run-golaps-macos.sh"))
 	audit := readRepoFile(t, filepath.Join("scripts", "mdm", "macos", "audit_laps_customapp.sh"))
-	postinstall := readRepoFile(t, filepath.Join("pkg_scripts", "postinstall"))
 	for file, lines := range map[string][]string{
 		"build.sh": {
 			`MAC_BINARY_PATH="/Library/golaps/golaps"`,
@@ -411,39 +412,39 @@ func TestInstallPathsAgree(t *testing.T) {
 			`MAC_AUTH_WINDOW_PATH="/Library/golaps/golaps_auth"`,
 			`MAC_BACKDROP_PATH="/Library/golaps/backdrop.jpg"`,
 		},
-		"laps_token.sh":       {`LAPS_BINARY="/Library/golaps/golaps"`},
-		"run-golaps-macos.sh": {`LAPS_BINARY="/Library/golaps/golaps"`, `export LAPS_RUN_BUDGET_SECONDS="${LAPS_RUN_BUDGET_SECONDS:-260}"`, `export LAPS_DIALOG_WAIT_SECONDS="${LAPS_DIALOG_WAIT_SECONDS:-200}"`},
+		"laps_token.sh":         {`LAPS_BINARY="/Library/golaps/golaps"`},
+		"laps_token_minimal.sh": {`LAPS_BINARY="/Library/golaps/golaps"`, `cat <<'__GOLAPS_TOKEN_EOF__'`},
+		"run-golaps-macos.sh":   {`LAPS_BINARY="/Library/golaps/golaps"`, `export LAPS_RUN_BUDGET_SECONDS="${LAPS_RUN_BUDGET_SECONDS:-260}"`, `export LAPS_DIALOG_WAIT_SECONDS="${LAPS_DIALOG_WAIT_SECONDS:-200}"`},
 		"audit_laps_customapp.sh": {
 			`BINARY_PATH="/Library/golaps/golaps"`,
 			`HELPER_PATH="/Library/golaps/mac_helper"`,
 			`AUTH_WINDOW_PATH="/Library/golaps/golaps_auth"`,
 		},
-		"postinstall": {`NEW_BINARY="$ROOT/Library/golaps/golaps"`},
 	} {
 		text := map[string]string{
 			"build.sh":                build,
 			"laps_token.sh":           trigger,
+			"laps_token_minimal.sh":   minimal,
 			"run-golaps-macos.sh":     fleet,
 			"audit_laps_customapp.sh": audit,
-			"postinstall":             postinstall,
 		}[file]
 		for _, line := range lines {
-			if !strings.Contains(text, "\n"+line+"\n") {
-				t.Errorf("%s has no line %s", file, line)
+			if !strings.Contains(text, line) {
+				t.Errorf("%s has no %s", file, line)
 			}
 		}
 	}
-	if !strings.Contains(fleet, "forward_signal TERM") || !strings.Contains(fleet, `wait "$CHILD_PID"`) {
-		t.Error("run-golaps-macos.sh must forward SIGTERM to the background GoLAPS child")
+	if !strings.Contains(fleet, "forward_signal TERM") || !strings.Contains(fleet, `wait "$CHILD_PID"`) || !strings.Contains(fleet, "unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS") {
+		t.Error("run-golaps-macos.sh must scrub inherited secret vars and forward SIGTERM to the background GoLAPS child")
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(filepath.Join("..", "pkg_scripts", "postinstall"))
-		if err != nil {
-			t.Fatalf("cannot stat pkg_scripts/postinstall: %v", err)
-		}
-		if info.Mode().Perm()&0o111 == 0 {
-			t.Errorf("pkg_scripts/postinstall mode = %o, want executable", info.Mode().Perm())
-		}
+	if !strings.Contains(minimal, `"$EXIT_CODE" -eq 75`) || !strings.Contains(minimal, "unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS") {
+		t.Error("laps_token_minimal.sh must scrub secret vars and handle exit code 75 cleanly")
+	}
+	if strings.Contains(build, "--scripts") {
+		t.Error("build.sh must not pass --scripts after pkg_scripts removal")
+	}
+	if _, err := os.Stat(filepath.Join("..", "pkg_scripts")); !os.IsNotExist(err) {
+		t.Errorf("pkg_scripts should be removed, got stat err=%v", err)
 	}
 }
 
