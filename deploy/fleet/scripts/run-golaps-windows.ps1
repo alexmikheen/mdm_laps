@@ -3,6 +3,8 @@
 
 # Fleet MDM trigger script for GoLAPS on Windows (runs as SYSTEM).
 # Fleet substitutes FLEET_SECRET_* values on the server before execution.
+# golaps.exe manages local accounts directly via Win32 NetAPI, advapi32, and registry APIs
+# (no nested PowerShell child process is spawned by golaps.exe).
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
@@ -14,6 +16,10 @@ $MarkerPath = Join-Path $StateDir 'last_rotation.txt'
 if (-not $env:LAPS_ADMIN_USER) { $env:LAPS_ADMIN_USER = 'example-admin' }
 if (-not $env:LAPS_VAULT_TYPE) { $env:LAPS_VAULT_TYPE = 'onepassword' }
 if (-not $env:LAPS_VAULT_ID)   { $env:LAPS_VAULT_ID   = 'your-vault-id' }
+# Optional hardening flags (all default to false in golaps.exe):
+#   $env:LAPS_AVOID_AMBIGUOUS = 'true'         # Omit l, o, I, O, 0, 1, | from generated passwords
+#   $env:LAPS_HIDE_FROM_SIGNIN = 'true'        # Hide account via Winlogon\SpecialAccounts\UserList
+#   $env:LAPS_ALLOW_EXISTING_TAKEOVER = 'true' # Adopt pre-existing un-commented local account
 
 # Read the Fleet-substituted secret with a single-quoted here-string to prevent expansion.
 $VaultToken = @'

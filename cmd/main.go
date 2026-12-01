@@ -10,10 +10,12 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golaps/internal/config"
@@ -26,11 +28,14 @@ const (
 	localLogPath     = "/Library/Logs/golaps.log"
 	localLogMaxLines = 2000
 
-	mdmKillLimit     = 60 * time.Minute
-	runBudget        = mdmKillLimit - 5*time.Minute
-	minRunBudget     = 20 * time.Minute
-	startupDelayEnv  = "LAPS_STARTUP_DELAY_SECONDS"
-	exitCodeTempFail = 75
+	mdmKillLimit        = 60 * time.Minute
+	runBudget           = mdmKillLimit - 5*time.Minute
+	minRunBudget        = 20 * time.Minute
+	minConfiguredBudget = 60 * time.Second
+	maxConfiguredBudget = 5 * time.Hour
+	runBudgetEnv        = "LAPS_RUN_BUDGET_SECONDS"
+	startupDelayEnv     = "LAPS_STARTUP_DELAY_SECONDS"
+	exitCodeTempFail    = 75
 )
 
 func runLockExitCode(held bool, err error) int {
@@ -62,6 +67,56 @@ func effectiveRunBudget(delayEnv string) time.Duration {
 		budget = minRunBudget
 	}
 	return budget
+}
+
+func configuredRunBudget(budgetEnv, delayEnv string) time.Duration {
+	if secs, err := strconv.Atoi(strings.TrimSpace(budgetEnv)); err == nil && secs > 0 {
+		budget := time.Duration(secs) * time.Second
+		if delaySecs, err := strconv.Atoi(strings.TrimSpace(delayEnv)); err == nil && delaySecs > 0 {
+			budget -= time.Duration(delaySecs) * time.Second
+		}
+		if budget < minConfiguredBudget {
+			return minConfiguredBudget
+		}
+		if budget > maxConfiguredBudget {
+			return maxConfiguredBudget
+		}
+		return budget
+	}
+	return effectiveRunBudget(delayEnv)
+}
+
+func withSignalCause(parent context.Context, signals ...os.Signal) (context.Context, context.CancelFunc) {
+	sigCtx, stopSignals := signal.NotifyContext(parent, signals...)
+	ctx, cancel := context.WithCancelCause(parent)
+	done := make(chan struct{})
+	var once sync.Once
+	go func() {
+		select {
+		case <-sigCtx.Done():
+			if parent.Err() == nil {
+				cancel(osmgmt.ErrTerminated)
+			}
+		case <-done:
+		}
+	}()
+	return ctx, func() {
+		once.Do(func() {
+			close(done)
+			stopSignals()
+			cancel(nil)
+		})
+	}
+}
+
+type logWriters []io.Writer
+
+// Write sends every log line to each target so a closed stderr pipe does not stop local file logging.
+func (w logWriters) Write(p []byte) (int, error) {
+	for _, dst := range w {
+		_, _ = dst.Write(p)
+	}
+	return len(p), nil
 }
 
 func tailCapLog(path string) {
@@ -119,7 +174,7 @@ func setupLocalLog() func() {
 		log.Printf("[WARNING] Could not set the local log mode: %v", err)
 	}
 
-	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	log.SetOutput(logWriters{f, os.Stderr})
 	return func() { f.Close() }
 }
 
@@ -138,6 +193,7 @@ var capabilities = []string{
 }
 
 func main() {
+	ignoreBrokenPipe()
 	if runtime.GOOS != "windows" {
 		if err := disableCoreDumps(); err != nil {
 			log.Printf("[WARNING] Could not disable core dumps: %v", err)
@@ -171,11 +227,18 @@ func main() {
 
 	log.Println("====================================================")
 
-	budget := effectiveRunBudget(os.Getenv(startupDelayEnv))
-	if budget != runBudget {
-		log.Printf("[INFO] The trigger waited %ss before this run; the run budget is %s instead of %s.\n", os.Getenv(startupDelayEnv), budget, runBudget)
+	budgetEnv := strings.TrimSpace(os.Getenv(runBudgetEnv))
+	delayEnv := strings.TrimSpace(os.Getenv(startupDelayEnv))
+	budget := configuredRunBudget(budgetEnv, delayEnv)
+	if budgetEnv != "" && budget != effectiveRunBudget(delayEnv) {
+		log.Printf("[INFO] Using configured run budget of %s (%s=%s).\n", budget, runBudgetEnv, budgetEnv)
+	} else if budget != runBudget {
+		log.Printf("[INFO] The trigger waited %ss before this run; the run budget is %s instead of %s.\n", delayEnv, budget, runBudget)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	sigCtx, stopSignals := withSignalCause(context.Background(), terminationSignals()...)
+	defer stopSignals()
+
+	ctx, cancel := context.WithTimeout(sigCtx, budget)
 	defer cancel()
 
 	cfg, err := config.Load(ctx)

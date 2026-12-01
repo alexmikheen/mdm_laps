@@ -22,9 +22,9 @@ GoLAPS checks stored candidates (`pending_password`, `previous_pending_password`
 
 ### Policy-Rejected Passwords
 
-The device password policy can refuse the new password (OpenDirectory errors `5402`–`5407`). In that case, the account is healthy, so GoLAPS must not recreate it.
+The device password policy can refuse the new password (macOS OpenDirectory errors `5402`–`5407`, or Windows NetAPI `NERR_PasswordTooShort` `2245` and `ERROR_PASSWORD_RESTRICTION` `1325`). In that case, the account is healthy, so GoLAPS must not recreate it.
 
-The run reports the failure and clears the staged copy because the device never accepted it. The next run generates a fresh password and retries. The generator also avoids `allowSimple=false` failures by blocking doubled characters and three-character runs.
+The run reports the failure and clears the staged copy (`ClearPendingPassword`) because the device never accepted it. The next run generates a fresh password and retries. The generator also avoids `allowSimple=false` failures by blocking doubled characters and three-character runs, and supports `LAPS_AVOID_AMBIGUOUS` to omit visually ambiguous characters (`l`, `o`, `I`, `O`, `0`, `1`, `|`).
 
 ### Network Failures
 
@@ -53,6 +53,16 @@ The helper enforces two strict rules:
 GoLAPS sends all secrets over `stdin`, never in `argv`. In the last-resort `dscl` account-creation path, `dscl . -passwd` uses a throwaway value that GoLAPS rotates immediately over `stdin`.
 
 A cross-language contract test parses the Swift enum raw values from `mac_helper.swift` and compares them with the Go constants.
+
+## Windows Win32 NetAPI Management
+
+On Windows, `golaps.exe` manages the local administrator account directly through Win32 APIs (`netapi32.dll`, `advapi32.dll`, `kernel32.dll`, and `golang.org/x/sys/windows/registry`) without spawning a `powershell.exe` child process:
+
+- **Account lifecycle & group membership**: Uses `NetUserGetInfo`, `NetUserAdd`, `NetUserSetInfo` (levels `1003`, `1007`, `1008`), and `NetLocalGroupAddMembers` (resolving `WinBuiltinAdministratorsSid` so localized Windows editions work without hardcoded group names).
+- **Live credential verification**: `VerifyPassword` calls `LogonUserW` (`LOGON32_LOGON_NETWORK`), enabling pre-rotation candidate settlement.
+- **Brownfield ownership gate**: Pre-existing local accounts are adopted only when the account comment matches `GoLAPS managed local administrator`, a known candidate authenticates via `LogonUserW`, or `LAPS_ALLOW_EXISTING_TAKEOVER` is `true`. Otherwise GoLAPS fails closed.
+- **Optional sign-in hiding**: When `LAPS_HIDE_FROM_SIGNIN` is `true`, GoLAPS sets `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList\<user> = 0`.
+- **Policy rollback**: Win32 `2245` (`NERR_PasswordTooShort`) and `1325` (`ERROR_PASSWORD_RESTRICTION`) map to `osmgmt.ErrPolicyRejected`, triggering `ClearPendingPassword` rollback in `internal/core/orchestr.go`.
 
 ## The Heal Ladder
 

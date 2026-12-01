@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"golaps/internal/config"
 	"golaps/internal/osmgmt"
@@ -16,6 +17,19 @@ import (
 	"golaps/internal/vault"
 	"golaps/internal/version"
 )
+
+const postCancelVaultGrace = 30 * time.Second
+
+// vaultCommitContext gives post-rotation vault commits a short grace window after cancellation or near deadline.
+func vaultCommitContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx.Err() != nil {
+		return context.WithTimeout(context.WithoutCancel(ctx), postCancelVaultGrace)
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < postCancelVaultGrace {
+		return context.WithTimeout(context.WithoutCancel(ctx), postCancelVaultGrace)
+	}
+	return ctx, func() {}
+}
 
 func init() {
 	vault.SetIntegrationVersion(version.Version)
@@ -115,6 +129,13 @@ func settleCandidates(ctx context.Context, cfg *config.Config, osMgr osmgmt.Mana
 }
 
 func RunLAPS(ctx context.Context, cfg *config.Config, osMgr osmgmt.Manager, vaultClient vault.Client) error {
+	if wc, ok := osMgr.(osmgmt.WindowsConfigurator); ok {
+		wc.ConfigureWindows(osmgmt.WindowsOptions{
+			HideFromSignIn:        cfg.HideFromSignIn,
+			AllowExistingTakeover: cfg.AllowExistingTakeover,
+		})
+	}
+
 	hostname, serialNumber, err := osMgr.GetSystemInfo(ctx)
 	if err != nil {
 		return fmt.Errorf("could not identify this device, refusing to touch the vault without a serial: %w", err)
@@ -154,7 +175,9 @@ func RunLAPS(ctx context.Context, cfg *config.Config, osMgr osmgmt.Manager, vaul
 		return err
 	}
 
-	newPass, err := password.Generate(cfg.PassLength)
+	newPass, err := password.GenerateWithOptions(cfg.PassLength, password.Options{
+		AvoidAmbiguous: cfg.AvoidAmbiguous,
+	})
 	if err != nil {
 		return fmt.Errorf("could not generate a new password: %w", err)
 	}
@@ -174,7 +197,10 @@ func RunLAPS(ctx context.Context, cfg *config.Config, osMgr osmgmt.Manager, vaul
 
 	if err := osMgr.EnsureUserAndChangePassword(ctx, cfg.AdminUser, candidates, newPass); err != nil {
 		if errors.Is(err, osmgmt.ErrPolicyRejected) {
-			if clearErr := vaultClient.ClearPendingPassword(ctx, creds, cfg.VaultID); clearErr != nil {
+			clearCtx, cancelClear := vaultCommitContext(ctx)
+			clearErr := vaultClient.ClearPendingPassword(clearCtx, creds, cfg.VaultID)
+			cancelClear()
+			if clearErr != nil {
 				log.Printf("[WARNING] Could not clear the refused pending password: %v — the next run may try it as the current password.\n", clearErr)
 			} else {
 				log.Println("[INFO] Cleared the refused pending password from the vault record.")
@@ -186,11 +212,16 @@ func RunLAPS(ctx context.Context, cfg *config.Config, osMgr osmgmt.Manager, vaul
 	tokenStatus := osMgr.ManageSecureToken(ctx, cfg.AdminUser, newPass, availableCreds)
 
 	log.Println("[INFO] Updating the vault record...")
-	if err := vaultClient.UpsertCredentials(ctx, creds, serialNumber, hostname, cfg.VaultID, cfg.AdminUser, newPass, tokenStatus); err != nil {
-		return vaultFailure(fmt.Errorf("failed to save to Vault: %w", err))
+	commitCtx, cancelCommit := vaultCommitContext(ctx)
+	upsertErr := vaultClient.UpsertCredentials(commitCtx, creds, serialNumber, hostname, cfg.VaultID, cfg.AdminUser, newPass, tokenStatus)
+	cancelCommit()
+	if upsertErr != nil {
+		return vaultFailure(fmt.Errorf("failed to save to Vault: %w", upsertErr))
 	}
 
-	if osMgr.CleanupLegacyAdmin(ctx, cfg.AdminUser) && creds.BridgePassword != "" {
+	if ctx.Err() != nil {
+		log.Println("[INFO] Skipping legacy admin cleanup because the run ended early.")
+	} else if osMgr.CleanupLegacyAdmin(ctx, cfg.AdminUser) && creds.BridgePassword != "" {
 		if err := vaultClient.ClearBridgePassword(ctx, creds, cfg.VaultID); err != nil {
 			log.Printf("[WARNING] Could not remove the escrowed bridge password from the vault record: %v — harmless, the next cleanup retries.\n", err)
 		} else {

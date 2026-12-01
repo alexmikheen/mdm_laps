@@ -2,20 +2,23 @@
 # Copyright 2026 Aleksandr Mikheenko
 # SPDX-License-Identifier: MIT
 
-# ==============================================================================
-# Script Name: laps_token_minimal.sh (macOS)
-# Description: Passes the vault token to golaps over stdin (--secrets-from-stdin)
-# so the secret never appears in process arguments or System.keychain.
-# ==============================================================================
+# Minimal macOS trigger script that passes the vault token to golaps over stdin.
 set -uo pipefail
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 
-LAPS_VAULT_TOKEN="__VAULT_SERVICE_TOKEN__"
-LEGACY_ADMIN_PASS=""
-LAPS_BINARY="/usr/local/bin/golaps"
+# Scrub inherited secret and TLS override variables before reading the vault token.
+unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS OP_SERVICE_ACCOUNT_TOKEN VAULT_TOKEN BWS_ACCESS_TOKEN BW_API_KEY AZURE_CLIENT_SECRET AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN VAULT_SKIP_VERIFY
+
+GOLAPS_SECRET_TOKEN=$(cat <<'__GOLAPS_TOKEN_EOF__'
+__VAULT_SERVICE_TOKEN__
+__GOLAPS_TOKEN_EOF__
+)
+GOLAPS_SECRET_LEGACY=""
+LAPS_BINARY="/Library/golaps/golaps"
 
 cleanup() {
-    unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS
+    unset GOLAPS_SECRET_TOKEN GOLAPS_SECRET_LEGACY
+    unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS OP_SERVICE_ACCOUNT_TOKEN VAULT_TOKEN BWS_ACCESS_TOKEN BW_API_KEY AZURE_CLIENT_SECRET AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN VAULT_SKIP_VERIFY
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -50,8 +53,13 @@ verify_trusted_binary() {
     return 0
 }
 
-if [ "$LAPS_VAULT_TOKEN" == "__VAULT_SERVICE_TOKEN__" ] || [ -z "$LAPS_VAULT_TOKEN" ]; then
+if [ "$GOLAPS_SECRET_TOKEN" == "__VAULT_SERVICE_TOKEN__" ] || [ -z "$GOLAPS_SECRET_TOKEN" ]; then
     echo "[ERROR] Vault service token is not configured."
+    exit 1
+fi
+
+if [[ "$GOLAPS_SECRET_TOKEN" == *$'\n'* ]] || [[ "$GOLAPS_SECRET_TOKEN" == *$'\r'* ]] || [[ "$GOLAPS_SECRET_LEGACY" == *$'\n'* ]] || [[ "$GOLAPS_SECRET_LEGACY" == *$'\r'* ]]; then
+    echo "[ERROR] Secrets must not contain line breaks."
     exit 1
 fi
 
@@ -60,10 +68,16 @@ if ! verify_trusted_binary "$LAPS_BINARY"; then
 fi
 
 echo "[INFO] Starting GoLAPS rotation process..."
-printf '%s\n%s\n' "$LAPS_VAULT_TOKEN" "$LEGACY_ADMIN_PASS" | "$LAPS_BINARY" --secrets-from-stdin
+printf '%s\n%s\n' "$GOLAPS_SECRET_TOKEN" "$GOLAPS_SECRET_LEGACY" | "$LAPS_BINARY" --secrets-from-stdin
 EXIT_CODE=$?
+unset GOLAPS_SECRET_TOKEN GOLAPS_SECRET_LEGACY
 
-if [ $EXIT_CODE -eq 0 ]; then
+if [ "$EXIT_CODE" -eq 75 ]; then
+    echo "[INFO] GoLAPS skipped rotation (exit 75)."
+    exit 0
+fi
+
+if [ "$EXIT_CODE" -eq 0 ]; then
     echo "[SUCCESS] GoLAPS rotation completed successfully."
     exit 0
 else

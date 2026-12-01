@@ -54,7 +54,7 @@ enum Copy {
     static let teamChannel = ""
     static let resultSeconds: TimeInterval = 15
     static let helpArticle = ""
-    static let backdropFile = "/usr/local/golaps/backdrop.jpg"
+    static let backdropFile = "/Library/golaps/backdrop.jpg"
 
     static func keyboardLayout(_ name: String) -> String {
         "Keyboard layout: \(name). Switch to ABC if your password has Latin letters."

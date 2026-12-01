@@ -31,9 +31,12 @@ const (
 	abrPollInterval = 2 * time.Second
 
 	// Reserve time for the final vault write so GUI prompts cannot push the run past the MDM timeout.
-	vaultWriteReserve = 5 * time.Minute
+	vaultWriteReserve    = 5 * time.Minute
+	minVaultWriteReserve = 30 * time.Second
 
-	dialogWait = 5 * time.Minute
+	dialogWait    = 5 * time.Minute
+	maxDialogWait = time.Hour
+	dialogWaitEnv = "LAPS_DIALOG_WAIT_SECONDS"
 )
 
 type SwiftPayload struct {
@@ -153,7 +156,7 @@ func NewManager() Manager {
 	m.openApp = openAppAsUser
 	m.openWindow = m.openAuthWindow
 	m.promptStatePath = promptStatePath
-	m.wrongPasswordPause = wrongPasswordPause
+	m.wrongPasswordPause = effectiveWrongPasswordPause(os.Getenv(wrongPasswordPauseEnv))
 	m.pauseTick = pauseTick
 	return m
 }
@@ -701,13 +704,35 @@ func (m *MacOSManager) withBridgeAdmin(ctx context.Context, targetUser string, f
 	return fnErr
 }
 
+// promptReserve keeps vaultWriteReserve on long runs and falls back to minVaultWriteReserve on short budgets.
+func promptReserve(ctx context.Context) time.Duration {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return vaultWriteReserve
+	}
+	if time.Until(deadline) <= vaultWriteReserve+minPromptTime+windowAnswerGrace {
+		return minVaultWriteReserve
+	}
+	return vaultWriteReserve
+}
+
+// postCancelGraceContext creates a short non-canceled context when ctx already ended.
+func postCancelGraceContext(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	if ctx.Err() == nil {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), grace)
+}
+
 func (m *MacOSManager) ManageSecureToken(ctx context.Context, targetUser, newPass string, availableCreds map[string]string) string {
 	status := m.manageSecureToken(ctx, targetUser, newPass, availableCreds)
 	verdict := "ok"
 	if status == TokenStatusDisabledDeadlock {
 		verdict = "deadlock"
 	}
-	log.Println(m.bridgeReport(ctx, availableCreds, verdict))
+	reportCtx, cancelReport := postCancelGraceContext(ctx, 10*time.Second)
+	defer cancelReport()
+	log.Println(m.bridgeReport(reportCtx, availableCreds, verdict))
 	return status
 }
 
@@ -778,7 +803,12 @@ func (m *MacOSManager) manageSecureToken(ctx context.Context, targetUser, newPas
 
 // recoveryCoveredByMDM returns true only when both a local PRK and an escrowed bootstrap token exist (fails closed).
 func (m *MacOSManager) recoveryCoveredByMDM(ctx context.Context) bool {
-	ctx, cancel := withReserve(ctx, 20*time.Second, vaultWriteReserve)
+	var cancel context.CancelFunc
+	if ctx.Err() != nil {
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	} else {
+		ctx, cancel = withReserve(ctx, 20*time.Second, vaultWriteReserve)
+	}
 	defer cancel()
 	out, err := m.run.Run(ctx, "", toolFdesetup, "haspersonalrecoverykey")
 	if err != nil || !strings.EqualFold(strings.TrimSpace(string(out)), "true") {
@@ -1042,8 +1072,8 @@ func parseLocalUsers(dsclOutput string) []string {
 }
 
 func (m *MacOSManager) promptUserForToken(ctx context.Context, targetUser, targetPass string) promptResult {
-	// Reserve vaultWriteReserve so a slow GUI prompt cannot push the run past the MDM timeout.
-	ctx, cancel := withReserve(ctx, time.Hour, vaultWriteReserve)
+	// Reserve time for the final vault write so a slow GUI prompt cannot push the run past the MDM timeout.
+	ctx, cancel := withReserve(ctx, time.Hour, promptReserve(ctx))
 	defer cancel()
 
 	if ctx.Err() != nil {

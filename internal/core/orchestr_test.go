@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"golaps/internal/config"
 	"golaps/internal/osmgmt"
@@ -46,7 +47,9 @@ type fakeManager struct {
 	verifyErr      error
 	seenVerified   []string
 	// verifyErrAt is the 1-based call that returns verifyErr, and zero means every call returns it.
-	verifyErrAt int
+	verifyErrAt   int
+	onRotate      func()
+	onManageToken func()
 }
 
 func (f *fakeManager) VerifyPassword(ctx context.Context, user, pass string) (bool, error) {
@@ -70,12 +73,18 @@ func (f *fakeManager) EnsureUserAndChangePassword(ctx context.Context, user stri
 	f.seenCandidates = candidates
 	f.rec.record("EnsureUserAndChangePassword")
 	f.rotatedPass = newPass
+	if f.onRotate != nil {
+		f.onRotate()
+	}
 	return f.rotateErr
 }
 
 func (f *fakeManager) ManageSecureToken(ctx context.Context, targetUser, newPass string, availableCreds map[string]string) string {
 	f.rec.record("ManageSecureToken")
 	f.seenCreds = availableCreds
+	if f.onManageToken != nil {
+		f.onManageToken()
+	}
 	if f.tokenStatus == "" {
 		return "ENABLED (Silent - Vault)"
 	}
@@ -100,18 +109,22 @@ func (f *fakeManager) SetBridgeEscrow(escrow osmgmt.BridgeEscrow) {
 }
 
 type fakeVault struct {
-	rec        *recorder
-	creds      *vault.Credentials
-	getErr     error
-	stageErr   error
-	upsertErr  error
-	stagedPass string
-	savedPass  string
-	savedToken string
-	bridgePass string
-	bridgeErr  error
-	confirmedLive string
-	confirmErr    error
+	rec           *recorder
+	creds         *vault.Credentials
+	getErr        error
+	stageErr      error
+	upsertErr     error
+	stagedPass    string
+	savedPass     string
+	savedToken    string
+	bridgePass    string
+	bridgeErr     error
+	confirmedLive   string
+	confirmErr      error
+	upsertCtxErr    error
+	upsertDeadline  bool
+	clearCtxErr     error
+	clearDeadline   bool
 }
 
 func (f *fakeVault) ConfirmLivePassword(ctx context.Context, creds *vault.Credentials, deviceID, hostname, vaultID, login, live string) error {
@@ -142,6 +155,8 @@ func (f *fakeVault) StagePendingPassword(ctx context.Context, creds *vault.Crede
 
 func (f *fakeVault) UpsertCredentials(ctx context.Context, creds *vault.Credentials, deviceID, hostname, vaultID, newLogin, newPassword, tokenStatus string) error {
 	f.rec.record("UpsertCredentials")
+	f.upsertCtxErr = ctx.Err()
+	_, f.upsertDeadline = ctx.Deadline()
 	f.savedPass = newPassword
 	f.savedToken = tokenStatus
 	return f.upsertErr
@@ -149,6 +164,8 @@ func (f *fakeVault) UpsertCredentials(ctx context.Context, creds *vault.Credenti
 
 func (f *fakeVault) ClearPendingPassword(ctx context.Context, creds *vault.Credentials, vaultID string) error {
 	f.rec.record("ClearPendingPassword")
+	f.clearCtxErr = ctx.Err()
+	_, f.clearDeadline = ctx.Deadline()
 	return nil
 }
 
@@ -732,5 +749,157 @@ func TestRunLAPSVerificationErrorDropsTheProvenWrongCandidates(t *testing.T) {
 	}
 	if rec.indexOf("StagePendingPassword") == -1 || rec.indexOf("EnsureUserAndChangePassword") == -1 {
 		t.Fatalf("one unconfirmed value lets the run continue: %v", rec.calls)
+	}
+}
+
+type fakeWindowsManager struct {
+	*fakeManager
+	configured bool
+	winOpts    osmgmt.WindowsOptions
+}
+
+func (f *fakeWindowsManager) ConfigureWindows(opts osmgmt.WindowsOptions) {
+	f.configured = true
+	f.winOpts = opts
+}
+
+func TestRunLAPSWiresWindowsConfigurator(t *testing.T) {
+	rec := &recorder{}
+	mgr := &fakeWindowsManager{fakeManager: &fakeManager{rec: rec}}
+	v := &fakeVault{rec: rec, creds: &vault.Credentials{ItemID: "item1", OldPassword: "recorded"}}
+	cfg := testConfig()
+	cfg.HideFromSignIn = true
+	cfg.AllowExistingTakeover = true
+
+	if err := RunLAPS(context.Background(), cfg, mgr, v); err != nil {
+		t.Fatalf("RunLAPS returned an error: %v", err)
+	}
+	if !mgr.configured {
+		t.Fatal("ConfigureWindows was not called")
+	}
+	if !mgr.winOpts.HideFromSignIn || !mgr.winOpts.AllowExistingTakeover {
+		t.Fatalf("ConfigureWindows got %+v, want HideFromSignIn=true AllowExistingTakeover=true", mgr.winOpts)
+	}
+}
+
+func TestRunLAPSAvoidAmbiguousPassword(t *testing.T) {
+	const ambiguous = "loIO01|"
+	cfg := testConfig()
+	cfg.AvoidAmbiguous = true
+
+	for i := 0; i < 25; i++ {
+		rec := &recorder{}
+		mgr := &fakeManager{rec: rec}
+		v := &fakeVault{rec: rec, creds: &vault.Credentials{ItemID: "item1", OldPassword: "recorded"}}
+		if err := RunLAPS(context.Background(), cfg, mgr, v); err != nil {
+			t.Fatalf("RunLAPS returned an error: %v", err)
+		}
+		if idx := strings.IndexAny(mgr.rotatedPass, ambiguous); idx >= 0 {
+			t.Fatalf("rotated password %q contains ambiguous character %q", mgr.rotatedPass, mgr.rotatedPass[idx])
+		}
+	}
+}
+
+func TestRunLAPSWindowsPolicyRejectedClearsPending(t *testing.T) {
+	rec := &recorder{}
+	mgr := &fakeWindowsManager{
+		fakeManager: &fakeManager{
+			rec:       rec,
+			rotateErr: fmt.Errorf("NetUserSetInfo failed with win32 2245: %w", osmgmt.ErrPolicyRejected),
+		},
+	}
+	v := &fakeVault{rec: rec, creds: &vault.Credentials{ItemID: "item1", OldPassword: "recorded"}}
+
+	err := RunLAPS(context.Background(), testConfig(), mgr, v)
+	if err == nil || !errors.Is(err, osmgmt.ErrPolicyRejected) {
+		t.Fatalf("RunLAPS error = %v, want wrapped osmgmt.ErrPolicyRejected", err)
+	}
+	if rec.indexOf("ClearPendingPassword") == -1 {
+		t.Fatalf("expected ClearPendingPassword rollback on policy rejection, calls=%v", rec.calls)
+	}
+	if rec.indexOf("UpsertCredentials") != -1 {
+		t.Fatalf("UpsertCredentials must not run after policy rejection, calls=%v", rec.calls)
+	}
+}
+
+func TestRunLAPSCommitsVaultAfterSignalCancellationDuringTokenPrompt(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+
+	rec := &recorder{}
+	mgr := &fakeManager{
+		rec:         rec,
+		tokenStatus: osmgmt.TokenStatusDisabledCovered,
+		onManageToken: func() {
+			cancel(osmgmt.ErrTerminated)
+		},
+	}
+	v := &fakeVault{rec: rec, creds: &vault.Credentials{ItemID: "item1", OldPassword: "recorded"}}
+
+	if err := RunLAPS(ctx, testConfig(), mgr, v); err != nil {
+		t.Fatalf("RunLAPS returned error: %v", err)
+	}
+	if rec.indexOf("UpsertCredentials") == -1 {
+		t.Fatalf("UpsertCredentials did not run after signal cancel: %v", rec.calls)
+	}
+	if v.upsertCtxErr != nil || !v.upsertDeadline {
+		t.Errorf("UpsertCredentials ctx err=%v hasDeadline=%v, want nil with bounded grace deadline", v.upsertCtxErr, v.upsertDeadline)
+	}
+	if v.savedPass != mgr.rotatedPass {
+		t.Errorf("savedPass = %q, want rotated password %q", v.savedPass, mgr.rotatedPass)
+	}
+	if rec.indexOf("CleanupLegacyAdmin") != -1 {
+		t.Errorf("CleanupLegacyAdmin ran after cancellation: %v", rec.calls)
+	}
+}
+
+func TestRunLAPSClearsPendingWithGraceContextWhenCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+
+	rec := &recorder{}
+	mgr := &fakeManager{
+		rec:       rec,
+		rotateErr: fmt.Errorf("policy rejected: %w", osmgmt.ErrPolicyRejected),
+		onRotate: func() {
+			cancel(osmgmt.ErrTerminated)
+		},
+	}
+	v := &fakeVault{rec: rec, creds: &vault.Credentials{ItemID: "item1", OldPassword: "recorded"}}
+
+	if err := RunLAPS(ctx, testConfig(), mgr, v); !errors.Is(err, osmgmt.ErrPolicyRejected) {
+		t.Fatalf("RunLAPS err = %v, want ErrPolicyRejected", err)
+	}
+	if rec.indexOf("ClearPendingPassword") == -1 {
+		t.Fatalf("ClearPendingPassword did not run: %v", rec.calls)
+	}
+	if v.clearCtxErr != nil || !v.clearDeadline {
+		t.Errorf("ClearPendingPassword ctx err=%v hasDeadline=%v, want nil with bounded grace deadline", v.clearCtxErr, v.clearDeadline)
+	}
+}
+
+func TestVaultCommitContextExtendsNearDeadline(t *testing.T) {
+	nearCtx, cancelNear := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelNear()
+
+	commitCtx, cancelCommit := vaultCommitContext(nearCtx)
+	defer cancelCommit()
+	deadline, ok := commitCtx.Deadline()
+	if !ok {
+		t.Fatal("near-deadline commit context has no deadline")
+	}
+	if remaining := time.Until(deadline); remaining < 20*time.Second {
+		t.Errorf("near-deadline commit context remaining = %s, want ~%s", remaining, postCancelVaultGrace)
+	}
+
+	plentyCtx, cancelPlenty := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancelPlenty()
+	origDeadline, _ := plentyCtx.Deadline()
+
+	keptCtx, cancelKept := vaultCommitContext(plentyCtx)
+	defer cancelKept()
+	keptDeadline, ok := keptCtx.Deadline()
+	if !ok || !keptDeadline.Equal(origDeadline) {
+		t.Errorf("plenty-of-time commit context deadline = %v (ok=%v), want original %v", keptDeadline, ok, origDeadline)
 	}
 }

@@ -7,7 +7,7 @@ Use GoLAPS with [Fleet](https://fleetdm.com) to manage local administrator passw
 - **Works on Fleet Free and Fleet Premium**: Software packages, configuration profiles, scripts, and osquery policies work on Fleet Free. Automatic policy remediation with `run_script` requires Fleet Premium.
 - **External vault escrow**: GoLAPS supports 1Password, HashiCorp Vault, AWS Secrets Manager, Azure Key Vault, and Bitwarden Secrets Manager. It writes the new credential to the vault before it rotates the device password. See [configuration.md](configuration.md) for provider settings.
 - **Brownfield non-ADE Macs**: GoLAPS does not require Automated Device Enrollment (ADE). It manages local administrator accounts on existing macOS, Windows, and Linux devices.
-- **Apple Silicon Secure Token recovery**: When a silent grant fails, GoLAPS opens the native SwiftUI window (`/usr/local/bin/golaps_auth`) to collect a local administrator credential. It also supports Admin By Request elevation ([admin-by-request.md](admin-by-request.md)).
+- **Apple Silicon Secure Token recovery**: When a silent grant fails, GoLAPS opens the native SwiftUI window (`/Library/golaps/golaps_auth`) to collect a local administrator credential. It also supports Admin By Request elevation ([admin-by-request.md](admin-by-request.md)).
 
 ## GitOps Bundle Files
 
@@ -58,7 +58,7 @@ Fleet 5 places macOS configuration profiles under `controls.apple_settings.confi
 
 [deploy/fleet/policies/golaps-policies.yml](../deploy/fleet/policies/golaps-policies.yml) defines six osquery policies:
 
-1. **GoLAPS - macOS binary installed**: Checks that `/usr/local/bin/golaps` exists as a regular file in the `file` table.
+1. **GoLAPS - macOS binary installed**: Checks that `/Library/golaps/golaps` exists as a regular file in the `file` table.
 2. **GoLAPS - macOS managed admin holds Secure Token and rotated recently**: Joins `/var/db/dslocal/nodes/Default/users/example-admin.plist` (`authentication_authority` contains `SecureToken`) with `/Library/Logs/golaps.log` modified within the last 30 days (`2592000` seconds). On failure, Fleet runs `../scripts/run-golaps-macos.sh`.
 3. **GoLAPS - Windows binary installed**: Checks that `C:\Program Files\GoLAPS\golaps.exe` exists as a regular file in the `file` table.
 4. **GoLAPS - Windows managed admin exists in Administrators and rotated recently**: Checks that the managed administrator belongs to `Administrators` (`S-1-5-32-544`) and that `C:\ProgramData\GoLAPS\last_rotation.txt` updated within the last 30 days. On failure, Fleet runs `../scripts/run-golaps-windows.ps1`.
@@ -73,8 +73,10 @@ On Fleet Premium, a failing policy triggers the linked script automatically. On 
 
 - **No tokens in Git**: Never commit real vault tokens, legacy passwords, or `.env` files to Git. During `fleetctl gitops`, Fleet reads `$FLEET_SECRET_*` variables from your local shell or CI environment, stores them on the server, and substitutes them before script delivery.
 - **Fleet secret syntax in PowerShell**: Use `$FLEET_SECRET_GOLAPS_VAULT_TOKEN` inside a single-quoted here-string (`@'...'@`) instead of `$env:FLEET_SECRET_*`. Fleet matches only `$FLEET_SECRET_*` and `${FLEET_SECRET_*}` during upload.
-- **Secrets over `stdin` only**: All trigger scripts pass secrets to `golaps --secrets-from-stdin`. On macOS and Linux, the shell trigger scripts read secrets through single-quoted heredocs and pipe them into `/usr/local/bin/golaps --secrets-from-stdin`. On Windows, `run-golaps-windows.ps1` writes the token to `ProcessStartInfo.StandardInput`. Secrets never appear in process arguments or child environments.
-- **Binary trust checks**: Before rotation, `run-golaps-macos.sh` and `run-golaps-linux.sh` check that `/usr/local/bin/golaps` and every parent directory are root-owned, not symbolic links, and not writable by group or other. On Windows, `run-golaps-windows.ps1` rejects reparse points and requires owner SID `S-1-5-18` (SYSTEM) or `S-1-5-32-544` (Administrators).
+- **Secrets over `stdin` only**: All trigger scripts pass secrets to `golaps --secrets-from-stdin`. On macOS and Linux, the shell trigger scripts read secrets through single-quoted heredocs and pipe them into `golaps --secrets-from-stdin`. On Windows, `run-golaps-windows.ps1` writes the token to `ProcessStartInfo.StandardInput`. Secrets never appear in process arguments or child environments.
+- **Fleet 300-second script timeout**: Fleet Orbit defaults to a 300-second script execution limit. `run-golaps-macos.sh` sets `LAPS_RUN_BUDGET_SECONDS=260`, `LAPS_DIALOG_WAIT_SECONDS=200`, and `LAPS_WRONG_PASSWORD_PAUSE_SECONDS=120` by default. The auth window times out cleanly, saves prompt state, and commits the rotated password before Orbit stops the script. The script also forwards `SIGTERM` and `SIGINT` to the `golaps` child process.
+- **Binary trust checks**: Before rotation, `run-golaps-macos.sh` (`/Library/golaps/golaps`) and `run-golaps-linux.sh` (`/usr/local/bin/golaps`) check the binary and every parent directory. Each path must be root-owned, not a symbolic link, and not writable by group or other. On Windows, `run-golaps-windows.ps1` rejects reparse points and requires owner SID `S-1-5-18` (SYSTEM) or `S-1-5-32-544` (Administrators).
+- **Pure Win32 NetAPI management on Windows**: `golaps.exe` manages local administrator accounts directly via Win32 NetAPI (`netapi32.dll`), `advapi32.dll` (`LogonUserW`), and the Windows Registry without spawning PowerShell child processes. Optional hardening flags `LAPS_AVOID_AMBIGUOUS`, `LAPS_HIDE_FROM_SIGNIN`, and `LAPS_ALLOW_EXISTING_TAKEOVER` (all `false` by default) can be set in host environment variables or `run-golaps-windows.ps1` (see [configuration.md](configuration.md)).
 - **Linux package uninstall and host offboarding**: `uninstall-golaps-linux.sh` removes only `/usr/local/bin/golaps`. It keeps the managed administrator account and `/var/lib/golaps` for package updates and reinstalls. When you retire GoLAPS from a Linux host permanently, lock or remove the managed account and remove `/var/lib/golaps`:
 
 ```bash

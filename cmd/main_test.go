@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -203,6 +204,44 @@ func TestEffectiveRunBudgetTakesTheStartupDelayOff(t *testing.T) {
 	}
 }
 
+func TestConfiguredRunBudget(t *testing.T) {
+	for _, tc := range []struct {
+		budgetEnv string
+		delayEnv  string
+		want      time.Duration
+	}{
+		{"", "", runBudget},
+		{"invalid", "600", runBudget - 10*time.Minute},
+		{"0", "", runBudget},
+		{"-10", "", runBudget},
+		{"260", "", 260 * time.Second},
+		{"260", "30", 230 * time.Second},
+		{"30", "", minConfiguredBudget},
+		{"260", "250", minConfiguredBudget},
+		{"99999", "", maxConfiguredBudget},
+	} {
+		if got := configuredRunBudget(tc.budgetEnv, tc.delayEnv); got != tc.want {
+			t.Errorf("configuredRunBudget(%q, %q) = %s, want %s", tc.budgetEnv, tc.delayEnv, got, tc.want)
+		}
+	}
+}
+
+type failingWriter struct{ err error }
+
+func (f failingWriter) Write(p []byte) (int, error) { return 0, f.err }
+
+func TestLogWritersContinuesAfterBrokenPipe(t *testing.T) {
+	var local bytes.Buffer
+	w := logWriters{failingWriter{err: syscall.EPIPE}, &local}
+	n, err := w.Write([]byte("saved line\n"))
+	if err != nil || n != len("saved line\n") {
+		t.Fatalf("Write = (%d, %v), want (%d, nil)", n, err, len("saved line\n"))
+	}
+	if local.String() != "saved line\n" {
+		t.Errorf("local log = %q, want %q", local.String(), "saved line\n")
+	}
+}
+
 func mainFunction(t *testing.T) string {
 	t.Helper()
 	src := readRepoFile(t, "cmd/main.go")
@@ -247,15 +286,17 @@ func TestTriggerScriptStaysThin(t *testing.T) {
 	}
 	for _, required := range []string{
 		`__VAULT_SERVICE_TOKEN_OPTIONAL__`, `__LEGACY_ADMIN_PASSWORD_OPTIONAL__`, "exit 0", `"$LAPS_BINARY" --capabilities`, `*" preflight "*`, `*" secrets-stdin "*`,
-		`"$LAPS_BINARY" --secrets-from-stdin`, `/usr/bin/env -i /usr/bin/caffeinate -i /bin/sleep "$DELAY"`,
-		`printf '%s\n%s\n' "$LAPS_VAULT_TOKEN" "$LEGACY_ADMIN_PASS" |`,
+		`"$LAPS_BINARY" --secrets-from-stdin`, `/usr/bin/env -i /usr/bin/caffeinate -i /bin/sleep "$DELAY" &`,
+		`printf '%s\n%s\n' "$GOLAPS_SECRET_TOKEN" "$GOLAPS_SECRET_LEGACY" |`,
 		`cat <<'__GOLAPS_TOKEN_EOF__'`, `cat <<'__GOLAPS_LEGACY_EOF__'`,
+		`unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS VAULT_SKIP_VERIFY`, `forward_signal TERM`, `wait "$CHILD_PID"`, `wait "$SLEEP_PID"`,
+		`if [ -n "$GOLAPS_SECRET_TOKEN" ]; then`,
 	} {
 		if !strings.Contains(script, required) {
 			t.Errorf("laps_token.sh lost %q", required)
 		}
 	}
-	for _, forbidden := range []string{`export LAPS_VAULT_TOKEN=`, `export LEGACY_ADMIN_PASS=`} {
+	for _, forbidden := range []string{`export LAPS_VAULT_TOKEN=`, `export LEGACY_ADMIN_PASS=`, `export GOLAPS_SECRET_TOKEN=`, `export GOLAPS_SECRET_LEGACY=`} {
 		if strings.Contains(script, forbidden) {
 			t.Errorf("laps_token.sh exports a secret at assignment: %q", forbidden)
 		}
@@ -362,27 +403,54 @@ func readRepoFile(t *testing.T, relPath string) string {
 func TestInstallPathsAgree(t *testing.T) {
 	build := readRepoFile(t, filepath.Join("scripts", "build", "build.sh"))
 	trigger := readRepoFile(t, filepath.Join("scripts", "mdm", "macos", "laps_token.sh"))
+	minimal := readRepoFile(t, filepath.Join("scripts", "mdm", "macos", "laps_token_minimal.sh"))
+	fleet := readRepoFile(t, filepath.Join("deploy", "fleet", "scripts", "run-golaps-macos.sh"))
 	audit := readRepoFile(t, filepath.Join("scripts", "mdm", "macos", "audit_laps_customapp.sh"))
 	for file, lines := range map[string][]string{
 		"build.sh": {
-			`MAC_BINARY_PATH="/usr/local/bin/golaps"`,
-			`MAC_HELPER_PATH="/usr/local/bin/mac_helper"`,
-			`MAC_AUTH_WINDOW_PATH="/usr/local/bin/golaps_auth"`,
-			`MAC_BACKDROP_PATH="/usr/local/golaps/backdrop.jpg"`,
+			`MAC_BINARY_PATH="/Library/golaps/golaps"`,
+			`MAC_HELPER_PATH="/Library/golaps/mac_helper"`,
+			`MAC_AUTH_WINDOW_PATH="/Library/golaps/golaps_auth"`,
+			`MAC_BACKDROP_PATH="/Library/golaps/backdrop.jpg"`,
 		},
-		"laps_token.sh": {`LAPS_BINARY="/usr/local/bin/golaps"`},
+		"laps_token.sh":         {`LAPS_BINARY="/Library/golaps/golaps"`},
+		"laps_token_minimal.sh": {`LAPS_BINARY="/Library/golaps/golaps"`, `cat <<'__GOLAPS_TOKEN_EOF__'`},
+		"run-golaps-macos.sh": {
+			`LAPS_BINARY="/Library/golaps/golaps"`,
+			`export LAPS_RUN_BUDGET_SECONDS="${LAPS_RUN_BUDGET_SECONDS:-260}"`,
+			`export LAPS_DIALOG_WAIT_SECONDS="${LAPS_DIALOG_WAIT_SECONDS:-200}"`,
+			`export LAPS_WRONG_PASSWORD_PAUSE_SECONDS="${LAPS_WRONG_PASSWORD_PAUSE_SECONDS:-120}"`,
+		},
 		"audit_laps_customapp.sh": {
-			`BINARY_PATH="/usr/local/bin/golaps"`,
-			`HELPER_PATH="/usr/local/bin/mac_helper"`,
-			`AUTH_WINDOW_PATH="/usr/local/bin/golaps_auth"`,
+			`BINARY_PATH="/Library/golaps/golaps"`,
+			`HELPER_PATH="/Library/golaps/mac_helper"`,
+			`AUTH_WINDOW_PATH="/Library/golaps/golaps_auth"`,
 		},
 	} {
-		text := map[string]string{"build.sh": build, "laps_token.sh": trigger, "audit_laps_customapp.sh": audit}[file]
+		text := map[string]string{
+			"build.sh":                build,
+			"laps_token.sh":           trigger,
+			"laps_token_minimal.sh":   minimal,
+			"run-golaps-macos.sh":     fleet,
+			"audit_laps_customapp.sh": audit,
+		}[file]
 		for _, line := range lines {
-			if !strings.Contains(text, "\n"+line+"\n") {
-				t.Errorf("%s has no line %s", file, line)
+			if !strings.Contains(text, line) {
+				t.Errorf("%s has no %s", file, line)
 			}
 		}
+	}
+	if !strings.Contains(fleet, "forward_signal TERM") || !strings.Contains(fleet, `wait "$CHILD_PID"`) || !strings.Contains(fleet, "unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS") {
+		t.Error("run-golaps-macos.sh must scrub inherited secret vars and forward SIGTERM to the background GoLAPS child")
+	}
+	if !strings.Contains(minimal, `"$EXIT_CODE" -eq 75`) || !strings.Contains(minimal, "unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS") {
+		t.Error("laps_token_minimal.sh must scrub secret vars and handle exit code 75 cleanly")
+	}
+	if strings.Contains(build, "--scripts") {
+		t.Error("build.sh must not pass --scripts after pkg_scripts removal")
+	}
+	if _, err := os.Stat(filepath.Join("..", "pkg_scripts")); !os.IsNotExist(err) {
+		t.Errorf("pkg_scripts should be removed, got stat err=%v", err)
 	}
 }
 

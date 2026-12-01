@@ -1784,13 +1784,13 @@ func TestWrongPasswordPauseFromTheFifthRun(t *testing.T) {
 			wantHelper: maxPasswordAttempts,
 		},
 		{
-			name:       "with deferrals left and no screen block the window closes",
+			name:       "with deferrals left repeated wrong passwords still block screen and pause",
 			state:      streakStateWithDeferrals(4, 0, 0),
 			events:     append(wrongFive(), typed("correct horse")),
-			wantPauses: nil,
-			wantViews:  []string{viewFailed},
-			wantOut:    passwordFailed,
-			wantHelper: maxPasswordAttempts,
+			wantPauses: []int{0},
+			wantViews:  []string{viewPassword, viewWorking, viewDone},
+			wantOut:    passwordOK,
+			wantHelper: maxPasswordAttempts + 1,
 		},
 	}
 	for _, tc := range cases {
@@ -2208,5 +2208,187 @@ func TestAdminSessionIsCheckedAgainAfterThePause(t *testing.T) {
 				t.Errorf("lost-session log line present = %v, want %v: %s", lost, wantLost, logged)
 			}
 		})
+	}
+}
+
+func TestEffectiveDialogWait(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		want time.Duration
+	}{
+		{"", dialogWait},
+		{"bad", dialogWait},
+		{"0", dialogWait},
+		{"-15", dialogWait},
+		{"10", minPromptTime},
+		{"200", 200 * time.Second},
+		{"240", 240 * time.Second},
+		{"9999", maxDialogWait},
+	} {
+		if got := effectiveDialogWait(tc.env); got != tc.want {
+			t.Errorf("effectiveDialogWait(%q) = %s, want %s", tc.env, got, tc.want)
+		}
+	}
+}
+
+func TestPromptTimeUsesConfiguredDialogWaitEnv(t *testing.T) {
+	t.Setenv(dialogWaitEnv, "200")
+	win := &fakeWindow{events: []any{dialogEvent{kind: eventTimeout}}}
+	m, _, requests := dialogManager(t, win, nil, "correct horse")
+
+	ask(m, context.Background(), false)
+
+	if len(*requests) != 1 || (*requests)[0].TimeoutSeconds != 200 {
+		t.Errorf("timeoutSeconds = %+v, want 200", *requests)
+	}
+}
+
+func TestSignalTerminationDuringPromptCountsUnanswered(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	win := &fakeWindow{events: []any{func() (dialogEvent, error) {
+		cancel(ErrTerminated)
+		return dialogEvent{}, context.Canceled
+	}}}
+	m, _, _ := dialogManager(t, win, nil, "correct horse")
+	writeState(t, m, `{"user":"alice","first_prompt":"2026-11-16T09:00:00Z","deferrals":3,"unanswered":3}`)
+	m.now = func() time.Time { return promptDay }
+
+	var outcome passwordOutcome
+	logged := captureLog(func() { _, outcome = ask(m, ctx, false) })
+
+	if outcome != passwordTimeout {
+		t.Fatalf("outcome = %v, want passwordTimeout", outcome)
+	}
+	if got := readState(t, m).Unanswered; got != 4 {
+		t.Errorf("unanswered = %d, want 4 after SIGTERM while window was shown", got)
+	}
+	if win.closed == 0 {
+		t.Error("the window was not closed after termination signal")
+	}
+	if !strings.Contains(logged, "PROMPT: budget-ended") || !strings.Contains(logged, "termination signal") {
+		t.Errorf("log lacks termination lines: %s", logged)
+	}
+}
+
+func TestSignalTerminationBeforeShownDoesNotChargeCounters(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	win := &fakeWindow{
+		neverShown: true,
+		events: []any{func() (dialogEvent, error) {
+			cancel(ErrTerminated)
+			return dialogEvent{}, context.Canceled
+		}},
+	}
+	m, _, _ := dialogManager(t, win, nil, "correct horse")
+	writeState(t, m, `{"user":"alice","first_prompt":"2026-11-16T09:00:00Z","deferrals":3,"unanswered":3,"window_failed_runs":1}`)
+	m.now = func() time.Time { return promptDay }
+
+	outcome, tally := m.askPassword(ctx, "501", "alice", false, nil)
+
+	if outcome != passwordTimeout || tally.windowFailed {
+		t.Fatalf("got (%v, %+v), want passwordTimeout with windowFailed=false", outcome, tally)
+	}
+	st := readState(t, m)
+	if st.Unanswered != 3 || st.WindowFailedRuns != 1 {
+		t.Errorf("state = %+v, want unanswered=3 and window_failed_runs=1 unchanged", st)
+	}
+}
+
+func TestPromptReserveAdaptsToShortBudgets(t *testing.T) {
+	if got := promptReserve(context.Background()); got != vaultWriteReserve {
+		t.Errorf("no deadline: promptReserve = %s, want %s", got, vaultWriteReserve)
+	}
+
+	longCtx, cancelLong := context.WithTimeout(context.Background(), 50*time.Minute)
+	defer cancelLong()
+	if got := promptReserve(longCtx); got != vaultWriteReserve {
+		t.Errorf("long budget: promptReserve = %s, want %s", got, vaultWriteReserve)
+	}
+
+	for _, d := range []time.Duration{250 * time.Second, 315 * time.Second} {
+		shortCtx, cancelShort := context.WithTimeout(context.Background(), d)
+		got := promptReserve(shortCtx)
+		cancelShort()
+		if got != minVaultWriteReserve {
+			t.Errorf("short budget %s: promptReserve = %s, want %s", d, got, minVaultWriteReserve)
+		}
+	}
+}
+
+func TestRecoveryCoveredByMDMSucceedsAfterSignalCancel(t *testing.T) {
+	osState := &fakeOS{exists: map[string]bool{"localadmin": true}, token: map[string]bool{}}
+	f := &fakeRunner{}
+	f.handle = btCoveredHandler(osState, "true", nil, profilesEscrowedYES, nil)
+	m := newTestManager(t, f)
+
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(ErrTerminated)
+
+	if !m.recoveryCoveredByMDM(ctx) {
+		t.Fatal("recoveryCoveredByMDM returned false after signal cancellation")
+	}
+}
+
+func TestScreenBlockStartsAfterRepeatedWrongPasswordRuns(t *testing.T) {
+	cases := []struct {
+		wrongRuns int
+		want      bool
+	}{
+		{0, false},
+		{wrongPasswordRedAfter - 1, false},
+		{wrongPasswordRedAfter, true},
+		{wrongPasswordRedAfter + 2, true},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%d wrong runs", tc.wrongRuns), func(t *testing.T) {
+			win := &fakeWindow{events: []any{dialogEvent{kind: eventTimeout}}}
+			m, _, requests := dialogManager(t, win, nil, "correct horse")
+			m.now = func() time.Time { return promptDay }
+			writeState(t, m, fmt.Sprintf(`{"user":"alice","first_prompt":"2026-11-16T09:00:00Z","deferrals":3,"unanswered":3,"wrong_password_runs":%d}`, tc.wrongRuns))
+
+			logged := captureLog(func() { ask(m, context.Background(), false) })
+
+			if got := (*requests)[0].BlockScreen; got != tc.want {
+				t.Errorf("blockScreen = %v, want %v", got, tc.want)
+			}
+			wantLog := "[SCREEN BLOCK] alice entered wrong passwords in"
+			if has := strings.Contains(logged, wantLog); has != tc.want {
+				t.Errorf("[SCREEN BLOCK] wrong-password line present = %v, want %v: %s", has, tc.want, logged)
+			}
+		})
+	}
+}
+
+func TestEffectiveWrongPasswordPauseAndFleetBudgetFit(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		want time.Duration
+	}{
+		{"", wrongPasswordPause},
+		{"bad", wrongPasswordPause},
+		{"0", wrongPasswordPause},
+		{"-5", wrongPasswordPause},
+		{"10", minWrongPasswordPause},
+		{"120", 120 * time.Second},
+		{"9999", maxWrongPasswordPause},
+	} {
+		if got := effectiveWrongPasswordPause(tc.env); got != tc.want {
+			t.Errorf("effectiveWrongPasswordPause(%q) = %s, want %s", tc.env, got, tc.want)
+		}
+	}
+
+	t.Setenv(wrongPasswordPauseEnv, "120")
+	mgr := NewManager().(*MacOSManager)
+	if mgr.wrongPasswordPause != 120*time.Second {
+		t.Fatalf("NewManager wrongPasswordPause = %s, want 2m0s", mgr.wrongPasswordPause)
+	}
+
+	// Fleet sets a 260s run budget with 30s vault reserve (~220s prompt budget).
+	promptCtx, cancel := context.WithTimeout(context.Background(), 220*time.Second)
+	defer cancel()
+	if !mgr.pauseFits(promptCtx, mgr.wrongPasswordPause) {
+		t.Error("120s wrong-password pause must fit inside Fleet's 220s prompt budget")
 	}
 }

@@ -4,9 +4,9 @@
 
 # MDM audit script: exits 0 when the expected GoLAPS package version and binaries exist.
 PKG_ID="io.github.golaps.mdm-laps"
-BINARY_PATH="/usr/local/bin/golaps"
-HELPER_PATH="/usr/local/bin/mac_helper"
-AUTH_WINDOW_PATH="/usr/local/bin/golaps_auth"
+BINARY_PATH="/Library/golaps/golaps"
+HELPER_PATH="/Library/golaps/mac_helper"
+AUTH_WINDOW_PATH="/Library/golaps/golaps_auth"
 # scripts/build/build.sh writes EXPECTED_VERSION on each release build.
 EXPECTED_VERSION="0.0.0"
 

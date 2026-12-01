@@ -143,3 +143,58 @@ func TestGenerateSatisfiesAllowSimple(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateWithOptionsAvoidAmbiguous(t *testing.T) {
+	const ambiguous = "loIO01|"
+
+	seenSymbols := map[int]bool{}
+	for i := 0; i < 500; i++ {
+		pw, err := GenerateWithOptions(MinLength, Options{AvoidAmbiguous: true})
+		if err != nil {
+			t.Fatalf("GenerateWithOptions failed: %v", err)
+		}
+		if len(pw) != MinLength {
+			t.Fatalf("length = %d, want %d", len(pw), MinLength)
+		}
+		if idx := strings.IndexAny(pw, ambiguous); idx >= 0 {
+			t.Fatalf("password %q contains ambiguous character %q", pw, pw[idx])
+		}
+		if !strings.ContainsAny(pw, lowerUnambiguous) {
+			t.Fatalf("password %q has no lowercase character", pw)
+		}
+		if !strings.ContainsAny(pw, upperUnambiguous) {
+			t.Fatalf("password %q has no uppercase character", pw)
+		}
+		if !strings.ContainsAny(pw, digitsUnambiguous) {
+			t.Fatalf("password %q has no digit", pw)
+		}
+		symCount := 0
+		for _, c := range pw {
+			if strings.ContainsRune(symbolsUnambiguous, c) {
+				symCount++
+			}
+		}
+		if symCount < MinSymbols || symCount > MaxSymbols {
+			t.Fatalf("password %q has %d symbols, want %d..%d", pw, symCount, MinSymbols, MaxSymbols)
+		}
+		seenSymbols[symCount] = true
+		if violatesAllowSimple([]byte(pw)) {
+			t.Fatalf("password %q violates allowSimple", pw)
+		}
+	}
+	for n := MinSymbols; n <= MaxSymbols; n++ {
+		if !seenSymbols[n] {
+			t.Errorf("no unambiguous password with %d symbols in 500 draws", n)
+		}
+	}
+}
+
+func TestGenerateWithOptionsLengthFallback(t *testing.T) {
+	pw, err := GenerateWithOptions(4, Options{AvoidAmbiguous: true})
+	if err != nil {
+		t.Fatalf("GenerateWithOptions failed: %v", err)
+	}
+	if len(pw) != DefaultLength {
+		t.Fatalf("length = %d, want %d", len(pw), DefaultLength)
+	}
+}

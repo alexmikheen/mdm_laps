@@ -36,9 +36,9 @@ func TestToolPathsAreAbsoluteAndInstalled(t *testing.T) {
 			t.Errorf("%s is not an executable file (mode %v)", path, info.Mode())
 		}
 	}
-	for _, path := range []string{helperPath, authWindowPath} {
-		if !filepath.IsAbs(path) || filepath.Dir(path) != "/usr/local/bin" {
-			t.Errorf("%q must be an absolute path below /usr/local/bin", path)
+	for _, path := range []string{helperPath, authWindowPath, backdropPath} {
+		if !filepath.IsAbs(path) || filepath.Dir(path) != "/Library/golaps" {
+			t.Errorf("%q must be an absolute path below /Library/golaps", path)
 		}
 	}
 }
@@ -106,7 +106,7 @@ func rootOwnedLstat(path string) (os.FileInfo, error) {
 }
 
 func TestCheckTrustedPath(t *testing.T) {
-	const path = "/usr/local/bin/mac_helper"
+	const path = "/Library/golaps/mac_helper"
 	for _, tt := range []struct {
 		name   string
 		change func(entries map[string]fakeFileInfo)
@@ -114,23 +114,23 @@ func TestCheckTrustedPath(t *testing.T) {
 	}{
 		{name: "root-owned chain passes"},
 		{name: "group-writable directory fails", change: func(e map[string]fakeFileInfo) {
-			e["/usr/local"] = fakeFileInfo{name: "local", mode: os.ModeDir | 0o775}
-		}, want: "/usr/local is writable by group or other (mode 0775)"},
-		{name: "world-writable bin directory fails", change: func(e map[string]fakeFileInfo) {
-			e["/usr/local/bin"] = fakeFileInfo{name: "bin", mode: os.ModeDir | 0o777}
-		}, want: "/usr/local/bin is writable by group or other"},
+			e["/Library"] = fakeFileInfo{name: "Library", mode: os.ModeDir | 0o775}
+		}, want: "/Library is writable by group or other (mode 0775)"},
+		{name: "world-writable directory fails", change: func(e map[string]fakeFileInfo) {
+			e["/Library/golaps"] = fakeFileInfo{name: "golaps", mode: os.ModeDir | 0o777}
+		}, want: "/Library/golaps is writable by group or other"},
 		{name: "symlink helper fails", change: func(e map[string]fakeFileInfo) {
 			e[path] = fakeFileInfo{name: "mac_helper", mode: os.ModeSymlink | 0o755}
 		}, want: path + " is a symbolic link"},
 		{name: "symlink directory fails", change: func(e map[string]fakeFileInfo) {
-			e["/usr/local"] = fakeFileInfo{name: "local", mode: os.ModeSymlink | 0o755}
-		}, want: "/usr/local is a symbolic link"},
+			e["/Library"] = fakeFileInfo{name: "Library", mode: os.ModeSymlink | 0o755}
+		}, want: "/Library is a symbolic link"},
 		{name: "non-root helper fails", change: func(e map[string]fakeFileInfo) {
 			e[path] = fakeFileInfo{name: "mac_helper", mode: 0o755, uid: 501}
 		}, want: path + " is owned by uid 501, not by root"},
 		{name: "non-root directory fails", change: func(e map[string]fakeFileInfo) {
-			e["/usr/local/bin"] = fakeFileInfo{name: "bin", mode: os.ModeDir | 0o755, uid: 501}
-		}, want: "/usr/local/bin is owned by uid 501"},
+			e["/Library/golaps"] = fakeFileInfo{name: "golaps", mode: os.ModeDir | 0o755, uid: 501}
+		}, want: "/Library/golaps is owned by uid 501"},
 		{name: "group-writable helper fails", change: func(e map[string]fakeFileInfo) {
 			e[path] = fakeFileInfo{name: "mac_helper", mode: 0o775}
 		}, want: path + " is writable by group or other (mode 0775)"},

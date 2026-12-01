@@ -11,112 +11,55 @@ import (
 	"testing"
 )
 
-func TestPowerShellEnvIsBuiltFromScratch(t *testing.T) {
-	t.Setenv("OP_SERVICE_ACCOUNT_TOKEN", "must-not-leak")
-	t.Setenv("LEGACY_ADMIN_PASS", "must-not-leak-either")
-
-	env := powerShellEnv(`C:\Windows\`, `C:\Users\x\Temp`, "LAPS_TARGET_USER=localadmin")
-
-	allowed := map[string]bool{"SystemRoot": true, "windir": true, "PATH": true, "TEMP": true, "TMP": true, "LAPS_TARGET_USER": true}
-	seen := map[string]string{}
-	for _, kv := range env {
-		key, value, ok := strings.Cut(kv, "=")
-		if !ok {
-			t.Fatalf("malformed entry %q", kv)
+func TestWindowsNoPowerShellExecution(t *testing.T) {
+	forbidden := []string{
+		"powershell",
+		"EncodedCommand",
+		"os/exec",
+		"exec.Command",
+		"New-LocalUser",
+		"Set-LocalUser",
+		"Get-CimInstance",
+	}
+	for _, filename := range []string{"windows.go", "windows_logic.go"} {
+		raw, err := os.ReadFile(filename)
+		if err != nil {
+			t.Fatalf("read %s: %v", filename, err)
 		}
-		if !allowed[key] {
-			t.Fatalf("the child environment carries %q, which is not on the allow list: %v", key, env)
-		}
-		if strings.Contains(value, "must-not-leak") {
-			t.Fatalf("a parent secret reached the child environment: %v", env)
-		}
-		seen[key] = value
-	}
-	for key := range allowed {
-		if _, ok := seen[key]; !ok {
-			t.Fatalf("the child environment lacks %s: %v", key, env)
-		}
-	}
-	if seen["SystemRoot"] != `C:\Windows` || seen["windir"] != `C:\Windows` {
-		t.Fatalf("SystemRoot/windir = %q/%q, want C:\\Windows without the trailing backslash", seen["SystemRoot"], seen["windir"])
-	}
-	if seen["PATH"] != `C:\Windows\System32;C:\Windows\System32\WindowsPowerShell\v1.0` {
-		t.Fatalf("PATH = %q, want System32 and the PowerShell folder only", seen["PATH"])
-	}
-	if seen["TEMP"] != `C:\Users\x\Temp` || seen["TMP"] != `C:\Users\x\Temp` {
-		t.Fatalf("TEMP/TMP = %q/%q, want the given temp folder", seen["TEMP"], seen["TMP"])
-	}
-}
-
-func TestPowerShellEnvTempFallback(t *testing.T) {
-	for _, kv := range powerShellEnv(`C:\Windows`, "") {
-		if strings.HasPrefix(kv, "TEMP=") && kv != `TEMP=C:\Windows\Temp` {
-			t.Fatalf("TEMP fallback = %q, want C:\\Windows\\Temp", kv)
-		}
-	}
-}
-
-func TestPowerShellPathIsAbsoluteUnderSystemRoot(t *testing.T) {
-	want := `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`
-	for _, root := range []string{`C:\Windows`, `C:\Windows\`} {
-		if got := powerShellPath(root); got != want {
-			t.Fatalf("powerShellPath(%q) = %q, want %q", root, got, want)
-		}
-	}
-}
-
-func TestEnsureAccountScriptReadsThePasswordFromStdin(t *testing.T) {
-	if strings.Contains(ensureAccountScript, "LAPS_NEW_PASS") {
-		t.Fatal("the script still reads the password from the environment")
-	}
-	if !strings.Contains(ensureAccountScript, "[Console]::In.ReadLine()") {
-		t.Fatal("the script does not read the password from stdin")
-	}
-	if !strings.Contains(ensureAccountScript, "Write-Output '"+resultMarker+"'") {
-		t.Fatalf("the script does not print the result marker %q as its last step", resultMarker)
-	}
-	trimmed := strings.TrimSpace(ensureAccountScript)
-	if !strings.HasSuffix(trimmed, "Write-Output '"+resultMarker+"'") {
-		t.Fatal("the result marker is not the last statement of the script")
-	}
-	if strings.Contains(ensureAccountScript, "-Member $account.SID") {
-		t.Fatal("Add-LocalGroupMember -Member rejects SecurityIdentifier objects; pass $account instead")
-	}
-	if !strings.Contains(ensureAccountScript, "Add-LocalGroupMember -SID 'S-1-5-32-544' -Member $account") {
-		t.Fatal("the script must pass the LocalUser object $account to Add-LocalGroupMember")
-	}
-	if !strings.Contains(ensureAccountScript, "$ProgressPreference = 'SilentlyContinue'") || !strings.Contains(serialScript, "$ProgressPreference = 'SilentlyContinue'") {
-		t.Fatal("PowerShell scripts must suppress CLIXML progress output on stderr")
-	}
-}
-
-func TestScriptReportsSuccessNeedsTheExactMarkerLine(t *testing.T) {
-	cases := []struct {
-		name string
-		out  string
-		want bool
-	}{
-		{"marker only", "LAPS_RESULT=OK", true},
-		{"marker last with CRLF", "PASSWORD_ROTATED\r\nALREADY_ADMIN\r\nLAPS_RESULT=OK\r\n", true},
-		{"marker last with trailing blank lines", "ACCOUNT_CREATED\nLAPS_RESULT=OK\n\n  \n", true},
-		{"bare OK", "PASSWORD_ROTATED\nOK", false},
-		{"NOT_OK", "NOT_OK", false},
-		{"marker inside an error text", "LAPS_RESULT=OK was expected but Set-LocalUser failed", false},
-		{"marker followed by an error", "LAPS_RESULT=OK\nException: access denied", false},
-		{"marker with a prefix", "xLAPS_RESULT=OK", false},
-		{"empty", "", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := scriptReportsSuccess(tc.out); got != tc.want {
-				t.Fatalf("scriptReportsSuccess(%q) = %v, want %v", tc.out, got, tc.want)
+		lower := strings.ToLower(string(raw))
+		for _, token := range forbidden {
+			if strings.Contains(lower, strings.ToLower(token)) {
+				t.Fatalf("%s contains forbidden PowerShell/process token %q", filename, token)
 			}
-		})
+		}
+	}
+	if _, err := os.Stat("windows_script.go"); !os.IsNotExist(err) {
+		t.Fatalf("windows_script.go should be retired, got stat err=%v", err)
 	}
 }
 
 func TestValidateWindowsSerialRejectsPlaceholders(t *testing.T) {
-	for _, bad := range []string{"", "   ", "Unknown", "unknown", "To be filled by O.E.M.", "TO BE FILLED BY O.E.M.", "Default string", "0", "00000000-0000-0000-0000-000000000000", "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF", "System Serial Number", "Not Specified", "not specified"} {
+	for _, bad := range []string{
+		"",
+		"   ",
+		"Unknown",
+		"unknown",
+		"To be filled by O.E.M.",
+		"TO BE FILLED BY O.E.M.",
+		"Default string",
+		"0",
+		"00000000-0000-0000-0000-000000000000",
+		"FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+		"System Serial Number",
+		"Chassis Serial Number",
+		"Board Serial Number",
+		"Not Specified",
+		"not specified",
+		"None",
+		"N/A",
+		"bad\x00serial",
+		"bad\nserial",
+	} {
 		if got, err := validateWindowsSerial(bad); err == nil {
 			t.Fatalf("validateWindowsSerial(%q) = %q, want an error", bad, got)
 		}
@@ -178,24 +121,5 @@ func TestPickWindowsSerialFallsBackPastAPlaceholder(t *testing.T) {
 				t.Fatalf("pickWindowsSerial(%q) = %q, %v, want %q", tc.raw, got, err, tc.want)
 			}
 		})
-	}
-}
-
-func TestSerialScriptPrintsBothFirmwareValues(t *testing.T) {
-	for _, class := range []string{"Win32_BIOS", "Win32_ComputerSystemProduct"} {
-		if !strings.Contains(serialScript, class) {
-			t.Errorf("the serial script does not read %s", class)
-		}
-	}
-	for _, want := range []string{"$ProgressPreference = 'SilentlyContinue'", "BIOS=", "CSP=", "UUID="} {
-		if !strings.Contains(serialScript, want) {
-			t.Errorf("the serial script lacks %s", want)
-		}
-	}
-	if strings.Index(serialScript, "BIOS=") > strings.Index(serialScript, "CSP=") || strings.Index(serialScript, "CSP=") > strings.Index(serialScript, "UUID=") {
-		t.Error("the tagged lines must appear in BIOS, CSP, UUID order")
-	}
-	if strings.Contains(serialScript, "IsNullOrWhiteSpace") {
-		t.Error("the script picks the serial itself, so a placeholder never reaches the Go check")
 	}
 }

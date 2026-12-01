@@ -7,30 +7,45 @@
 set -uo pipefail
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 
+# Scrub generic secret and TLS override variables before reading MDM secrets.
+unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS VAULT_SKIP_VERIFY
+
 # Replace placeholders with real secrets in your MDM only. Never commit secrets to Git.
-# Never export secret variables at assignment so child processes do not inherit them.
 export LAPS_VAULT_TYPE="__VAULT_TYPE__"
-LAPS_VAULT_TOKEN=$(cat <<'__GOLAPS_TOKEN_EOF__'
+GOLAPS_SECRET_TOKEN=$(cat <<'__GOLAPS_TOKEN_EOF__'
 __VAULT_SERVICE_TOKEN_OPTIONAL__
 __GOLAPS_TOKEN_EOF__
 )
-LEGACY_ADMIN_PASS=$(cat <<'__GOLAPS_LEGACY_EOF__'
+GOLAPS_SECRET_LEGACY=$(cat <<'__GOLAPS_LEGACY_EOF__'
 __LEGACY_ADMIN_PASSWORD_OPTIONAL__
 __GOLAPS_LEGACY_EOF__
 )
+LAPS_BINARY="/Library/golaps/golaps"
+CHILD_PID=""
+SLEEP_PID=""
+CAFFEINATE_PID=""
 
-LAPS_BINARY="/usr/local/bin/golaps"
+log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"; }
 
-log() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"
+forward_signal() {
+    local sig="$1"
+    trap '' INT TERM
+    if [ -n "$SLEEP_PID" ]; then
+        /usr/bin/pkill "-$sig" -P "$SLEEP_PID" 2>/dev/null || true
+        kill "-$sig" "$SLEEP_PID" 2>/dev/null || true
+        wait "$SLEEP_PID" 2>/dev/null || true
+    fi
+    [ -n "$CHILD_PID" ] && { kill "-$sig" "$CHILD_PID" 2>/dev/null || true; wait "$CHILD_PID" 2>/dev/null || true; }
 }
 
 cleanup() {
-    unset LEGACY_ADMIN_PASS LAPS_VAULT_TOKEN OP_SERVICE_ACCOUNT_TOKEN VAULT_TOKEN
+    unset GOLAPS_SECRET_TOKEN GOLAPS_SECRET_LEGACY
+    unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS OP_SERVICE_ACCOUNT_TOKEN VAULT_TOKEN BWS_ACCESS_TOKEN BW_API_KEY AZURE_CLIENT_SECRET AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN VAULT_SKIP_VERIFY
+    [ -n "$CAFFEINATE_PID" ] && kill "$CAFFEINATE_PID" 2>/dev/null || true
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'forward_signal INT; exit 130' INT
+trap 'forward_signal TERM; exit 143' TERM
 
 # Keep this check in the trigger because the binary cannot check its own path before it runs.
 trusted_path() {
@@ -47,69 +62,57 @@ trusted_path() {
     return 0
 }
 
-if [ "$LAPS_VAULT_TYPE" == "__VAULT_TYPE__" ] || [ -z "$LAPS_VAULT_TYPE" ]; then
-    log "[ERROR] Vault type is not configured. Please replace __VAULT_TYPE__ with onepassword, hashicorp, bitwarden, aws, or azure."
-    exit 1
-fi
-
-if [ "$LAPS_VAULT_TOKEN" == "__VAULT_SERVICE_TOKEN_OPTIONAL__" ]; then
-    LAPS_VAULT_TOKEN=""
-fi
-
-if [ "$LEGACY_ADMIN_PASS" == "__LEGACY_ADMIN_PASSWORD_OPTIONAL__" ]; then
-    LEGACY_ADMIN_PASS=""
-fi
-
-if [[ "$LAPS_VAULT_TOKEN" == *$'\n'* ]] || [[ "$LAPS_VAULT_TOKEN" == *$'\r'* ]] || [[ "$LEGACY_ADMIN_PASS" == *$'\n'* ]] || [[ "$LEGACY_ADMIN_PASS" == *$'\r'* ]]; then
+if [ "$LAPS_VAULT_TYPE" == "__VAULT_TYPE__" ] || [ -z "$LAPS_VAULT_TYPE" ]; then log "[ERROR] Vault type is not configured. Replace __VAULT_TYPE__ with onepassword, hashicorp, bitwarden, aws, or azure."; exit 1; fi
+[ "$GOLAPS_SECRET_TOKEN" == "__VAULT_SERVICE_TOKEN_OPTIONAL__" ] && GOLAPS_SECRET_TOKEN=""
+[ "$GOLAPS_SECRET_LEGACY" == "__LEGACY_ADMIN_PASSWORD_OPTIONAL__" ] && GOLAPS_SECRET_LEGACY=""
+if [[ "$GOLAPS_SECRET_TOKEN" == *$'\n'* ]] || [[ "$GOLAPS_SECRET_TOKEN" == *$'\r'* ]] || [[ "$GOLAPS_SECRET_LEGACY" == *$'\n'* ]] || [[ "$GOLAPS_SECRET_LEGACY" == *$'\r'* ]]; then
     log "[ERROR] Secrets must not contain line breaks."
     exit 1
 fi
-
-if [ ! -f "$LAPS_BINARY" ] || [ ! -x "$LAPS_BINARY" ]; then
-    log "[INFO] LAPS binary not found at $LAPS_BINARY."
-    log "[INFO] The PKG is likely still installing. Exiting gracefully to wait for the next MDM check-in."
-    exit 0
-fi
-
+if [ ! -f "$LAPS_BINARY" ] || [ ! -x "$LAPS_BINARY" ]; then log "[INFO] LAPS binary not found at $LAPS_BINARY. Waiting for PKG install."; exit 0; fi
 if ! trusted_path "$LAPS_BINARY"; then
-    log "[ERROR] [UNTRUSTED BINARY] $LAPS_BINARY is not safe to run as root. The secrets stay in the trigger. Correct the owner and the mode of the path above."
+    log "[ERROR] [UNTRUSTED BINARY] $LAPS_BINARY is not safe to run as root. Correct the owner and mode."
     exit 1
 fi
-
 CAPABILITIES=$("$LAPS_BINARY" --capabilities 2>/dev/null) || CAPABILITIES=""
 if [[ " $CAPABILITIES " != *" preflight "* ]] || [[ " $CAPABILITIES " != *" secrets-stdin "* ]]; then
-    log "[INFO] The installed LAPS binary does not report the preflight and secrets-stdin capabilities."
-    log "[INFO] Waiting for the PKG of the current release. Exiting gracefully until the next MDM check-in."
+    log "[INFO] Binary lacks preflight and secrets-stdin capabilities. Waiting for PKG update."
     exit 0
 fi
 
-# Spread the daily runs because an MDM starts them at the same minute and the vault server may rate-limit the burst.
+# Spread daily runs so the vault server does not rate-limit a fleet burst.
 JITTER_MAX="${LAPS_JITTER_MAX_SECONDS:-900}"
 if [[ "$JITTER_MAX" =~ ^[0-9]+$ ]] && [ "$JITTER_MAX" -gt 0 ]; then
     DELAY=$((RANDOM % JITTER_MAX))
     log "[INFO] Waiting ${DELAY}s before the run to spread the fleet load on the vault."
-    # Keep env -i so the sleep and its caffeinate carry no variable for up to 15 minutes.
-    /usr/bin/env -i /usr/bin/caffeinate -i /bin/sleep "$DELAY"
+    # Keep env -i and run in background so SIGTERM stops both caffeinate and sleep immediately.
+    /usr/bin/env -i /usr/bin/caffeinate -i /bin/sleep "$DELAY" &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" || true
+    SLEEP_PID=""
     export LAPS_STARTUP_DELAY_SECONDS="$DELAY"
 fi
-
 if ! trusted_path "$LAPS_BINARY"; then
-    log "[ERROR] [UNTRUSTED BINARY] $LAPS_BINARY is not safe to run as root. The secrets stay in the trigger. Correct the owner and the mode of the path above."
+    log "[ERROR] [UNTRUSTED BINARY] $LAPS_BINARY is not safe to run as root. Correct the owner and mode."
     exit 1
 fi
 
 log "[INFO] Starting LAPS rotation process..."
-# Pass secrets over stdin (--secrets-from-stdin) so they never appear in argv, env, or Keychain.
-if [ -n "$LAPS_VAULT_TOKEN" ] || [ -n "$LEGACY_ADMIN_PASS" ]; then
-    printf '%s\n%s\n' "$LAPS_VAULT_TOKEN" "$LEGACY_ADMIN_PASS" | /usr/bin/caffeinate -i "$LAPS_BINARY" --secrets-from-stdin
+/usr/bin/caffeinate -i -w "$$" >/dev/null 2>&1 &
+CAFFEINATE_PID=$!
+# Scrub provider env vars when sending a stdin token, and forward SIGTERM directly to GoLAPS.
+if [ -n "$GOLAPS_SECRET_TOKEN" ]; then
+    unset OP_SERVICE_ACCOUNT_TOKEN VAULT_TOKEN BWS_ACCESS_TOKEN BW_API_KEY AZURE_CLIENT_SECRET AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+fi
+if [ -n "$GOLAPS_SECRET_TOKEN" ] || [ -n "$GOLAPS_SECRET_LEGACY" ]; then
+    printf '%s\n%s\n' "$GOLAPS_SECRET_TOKEN" "$GOLAPS_SECRET_LEGACY" | "$LAPS_BINARY" --secrets-from-stdin &
 else
-    /usr/bin/caffeinate -i "$LAPS_BINARY"
+    "$LAPS_BINARY" &
 fi
-EXIT_CODE=$?
-
-if [ "$EXIT_CODE" -eq 75 ]; then
-    log "[INFO] GoLAPS skipped rotation (exit 75)."
-    exit 0
-fi
-
+CHILD_PID=$!
+unset GOLAPS_SECRET_TOKEN GOLAPS_SECRET_LEGACY
+EXIT_CODE=0
+wait "$CHILD_PID" || EXIT_CODE=$?
+CHILD_PID=""
+[ "$EXIT_CODE" -eq 75 ] && { log "[INFO] GoLAPS skipped rotation (exit 75)."; exit 0; }
 exit "$EXIT_CODE"

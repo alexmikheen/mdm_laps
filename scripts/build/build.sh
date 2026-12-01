@@ -12,10 +12,10 @@ LINUX_ARCHES=("amd64" "arm64")
 RELEASE_DIR="release"
 
 # Install paths shared by the .pkg payload and audit_laps_customapp.sh.
-MAC_BINARY_PATH="/usr/local/bin/golaps"
-MAC_HELPER_PATH="/usr/local/bin/mac_helper"
-MAC_AUTH_WINDOW_PATH="/usr/local/bin/golaps_auth"
-MAC_BACKDROP_PATH="/usr/local/golaps/backdrop.jpg"
+MAC_BINARY_PATH="/Library/golaps/golaps"
+MAC_HELPER_PATH="/Library/golaps/mac_helper"
+MAC_AUTH_WINDOW_PATH="/Library/golaps/golaps_auth"
+MAC_BACKDROP_PATH="/Library/golaps/backdrop.jpg"
 BACKDROP_SOURCE="assets/backdrop.jpg"
 
 log_message() {
@@ -285,21 +285,21 @@ sign_binary "$PAYLOAD_ROOT$MAC_AUTH_WINDOW_PATH" "io.github.golaps.auth-window"
 # Stage payload with ditto --norsrc --noextattr so the .pkg BOM contains no AppleDouble (._*) files.
 STAGE_ROOT="$RELEASE_DIR/pkg_stage"
 rm -rf "$STAGE_ROOT"
-ditto --norsrc --noextattr "$PAYLOAD_ROOT/usr/local" "$STAGE_ROOT" || log_error_and_exit "Failed to stage clean payload with ditto."
+ditto --norsrc --noextattr "$PAYLOAD_ROOT/Library" "$STAGE_ROOT" || log_error_and_exit "Failed to stage clean payload with ditto."
 find "$STAGE_ROOT" -name '._*' -delete
 xattr -cr "$STAGE_ROOT" 2>/dev/null || true
 export COPYFILE_DISABLE=1
 
-# Scope the .pkg to /usr/local with --ownership recommended so / and /usr stay out of the BOM.
+# Scope the .pkg to /Library with --ownership recommended so / stays out of the BOM.
 log_message "Packaging macOS binaries into .pkg..."
 PKG_OUT="$RELEASE_DIR/golaps_v${VERSION}.pkg"
 if command -v pkgbuild &> /dev/null; then
     if [ -n "${INSTALLER_IDENTITY:-}" ]; then
-        COPYFILE_DISABLE=1 pkgbuild --root "$STAGE_ROOT" --install-location /usr/local --ownership recommended --identifier "$PKG_IDENTIFIER" --version "$VERSION" "$RELEASE_DIR/golaps_v${VERSION}_unsigned.pkg" > /dev/null 2>&1 || log_error_and_exit "pkgbuild failed!"
+        COPYFILE_DISABLE=1 pkgbuild --root "$STAGE_ROOT" --install-location /Library --ownership recommended --identifier "$PKG_IDENTIFIER" --version "$VERSION" "$RELEASE_DIR/golaps_v${VERSION}_unsigned.pkg" > /dev/null 2>&1 || log_error_and_exit "pkgbuild failed!"
         productsign --sign "$INSTALLER_IDENTITY" --timestamp "$RELEASE_DIR/golaps_v${VERSION}_unsigned.pkg" "$PKG_OUT" || log_error_and_exit "productsign failed!"
         rm -f "$RELEASE_DIR/golaps_v${VERSION}_unsigned.pkg"
     else
-        COPYFILE_DISABLE=1 pkgbuild --root "$STAGE_ROOT" --install-location /usr/local --ownership recommended --identifier "$PKG_IDENTIFIER" --version "$VERSION" "$PKG_OUT" > /dev/null 2>&1 || log_error_and_exit "pkgbuild failed!"
+        COPYFILE_DISABLE=1 pkgbuild --root "$STAGE_ROOT" --install-location /Library --ownership recommended --identifier "$PKG_IDENTIFIER" --version "$VERSION" "$PKG_OUT" > /dev/null 2>&1 || log_error_and_exit "pkgbuild failed!"
     fi
 else
     log_error_and_exit "'pkgbuild' command not found. This script must be run on macOS to generate the .pkg file."

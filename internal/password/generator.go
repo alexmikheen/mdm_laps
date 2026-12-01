@@ -20,6 +20,11 @@ const (
 	alphanumerics = lower + upper + digits
 	allChars      = alphanumerics + symbols
 
+	lowerUnambiguous   = "abcdefghijkmnpqrstuvwxyz"
+	upperUnambiguous   = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+	digitsUnambiguous  = "23456789"
+	symbolsUnambiguous = "!@#$%^&*()-_=+[]{};:,.<>/?"
+
 	// MinLength is the minimum accepted password length.
 	MinLength = 16
 	// DefaultLength applies when the caller asks for a length below MinLength.
@@ -30,14 +35,53 @@ const (
 	MaxSymbols = 3
 )
 
+// Options configures password generation behavior.
+type Options struct {
+	// AvoidAmbiguous omits visually ambiguous characters (l, o, I, O, 0, 1, |).
+	AvoidAmbiguous bool
+}
+
+type charset struct {
+	lower         string
+	upper         string
+	digits        string
+	symbols       string
+	alphanumerics string
+}
+
+func charsetFor(opts Options) charset {
+	if opts.AvoidAmbiguous {
+		return charset{
+			lower:         lowerUnambiguous,
+			upper:         upperUnambiguous,
+			digits:        digitsUnambiguous,
+			symbols:       symbolsUnambiguous,
+			alphanumerics: lowerUnambiguous + upperUnambiguous + digitsUnambiguous,
+		}
+	}
+	return charset{
+		lower:         lower,
+		upper:         upper,
+		digits:        digits,
+		symbols:       symbols,
+		alphanumerics: alphanumerics,
+	}
+}
+
 // Generate returns a random password with all four character classes that satisfies macOS allowSimple=false.
 func Generate(length int) (string, error) {
+	return GenerateWithOptions(length, Options{})
+}
+
+// GenerateWithOptions returns a random password using the provided Options while preserving all complexity and allowSimple=false guarantees.
+func GenerateWithOptions(length int, opts Options) (string, error) {
 	if length < MinLength {
 		length = DefaultLength
 	}
+	cs := charsetFor(opts)
 
 	for {
-		result, err := draw(length)
+		result, err := draw(length, cs)
 		if err != nil {
 			return "", err
 		}
@@ -46,11 +90,11 @@ func Generate(length int) (string, error) {
 		hasUpper := false
 		hasDigit := false
 		for _, char := range result {
-			if strings.ContainsRune(lower, rune(char)) {
+			if strings.ContainsRune(cs.lower, rune(char)) {
 				hasLower = true
-			} else if strings.ContainsRune(upper, rune(char)) {
+			} else if strings.ContainsRune(cs.upper, rune(char)) {
 				hasUpper = true
-			} else if strings.ContainsRune(digits, rune(char)) {
+			} else if strings.ContainsRune(cs.digits, rune(char)) {
 				hasDigit = true
 			}
 		}
@@ -63,14 +107,14 @@ func Generate(length int) (string, error) {
 }
 
 // draw fills the password with random alphanumerics, then replaces MinSymbols to MaxSymbols random positions with random symbols.
-func draw(length int) ([]byte, error) {
+func draw(length int, cs charset) ([]byte, error) {
 	result := make([]byte, length)
 	for i := range result {
-		idx, err := randomIndex(len(alphanumerics))
+		idx, err := randomIndex(len(cs.alphanumerics))
 		if err != nil {
 			return nil, err
 		}
-		result[i] = alphanumerics[idx]
+		result[i] = cs.alphanumerics[idx]
 	}
 
 	count, err := randomIndex(MaxSymbols - MinSymbols + 1)
@@ -90,11 +134,11 @@ func draw(length int) ([]byte, error) {
 			return nil, err
 		}
 		positions[i], positions[i+j] = positions[i+j], positions[i]
-		idx, err := randomIndex(len(symbols))
+		idx, err := randomIndex(len(cs.symbols))
 		if err != nil {
 			return nil, err
 		}
-		result[positions[i]] = symbols[idx]
+		result[positions[i]] = cs.symbols[idx]
 	}
 	return result, nil
 }
