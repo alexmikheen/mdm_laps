@@ -286,10 +286,11 @@ func TestTriggerScriptStaysThin(t *testing.T) {
 	}
 	for _, required := range []string{
 		`__VAULT_SERVICE_TOKEN_OPTIONAL__`, `__LEGACY_ADMIN_PASSWORD_OPTIONAL__`, "exit 0", `"$LAPS_BINARY" --capabilities`, `*" preflight "*`, `*" secrets-stdin "*`,
-		`"$LAPS_BINARY" --secrets-from-stdin`, `/usr/bin/env -i /usr/bin/caffeinate -i /bin/sleep "$DELAY"`,
+		`"$LAPS_BINARY" --secrets-from-stdin`, `/usr/bin/env -i /usr/bin/caffeinate -i /bin/sleep "$DELAY" &`,
 		`printf '%s\n%s\n' "$GOLAPS_SECRET_TOKEN" "$GOLAPS_SECRET_LEGACY" |`,
 		`cat <<'__GOLAPS_TOKEN_EOF__'`, `cat <<'__GOLAPS_LEGACY_EOF__'`,
-		`unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS`, `forward_signal TERM`, `wait "$CHILD_PID"`,
+		`unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS VAULT_SKIP_VERIFY`, `forward_signal TERM`, `wait "$CHILD_PID"`, `wait "$SLEEP_PID"`,
+		`if [ -n "$GOLAPS_SECRET_TOKEN" ]; then`,
 	} {
 		if !strings.Contains(script, required) {
 			t.Errorf("laps_token.sh lost %q", required)

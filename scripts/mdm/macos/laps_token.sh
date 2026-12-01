@@ -7,8 +7,8 @@
 set -uo pipefail
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 
-# Scrub inherited secret and TLS override variables before reading MDM secrets.
-unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS OP_SERVICE_ACCOUNT_TOKEN VAULT_TOKEN BWS_ACCESS_TOKEN BW_API_KEY AZURE_CLIENT_SECRET AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN VAULT_SKIP_VERIFY
+# Scrub generic secret and TLS override variables before reading MDM secrets.
+unset LAPS_VAULT_TOKEN LEGACY_ADMIN_PASS VAULT_SKIP_VERIFY
 
 # Replace placeholders with real secrets in your MDM only. Never commit secrets to Git.
 export LAPS_VAULT_TYPE="__VAULT_TYPE__"
@@ -22,6 +22,7 @@ __GOLAPS_LEGACY_EOF__
 )
 LAPS_BINARY="/Library/golaps/golaps"
 CHILD_PID=""
+SLEEP_PID=""
 CAFFEINATE_PID=""
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"; }
@@ -29,6 +30,11 @@ log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"; }
 forward_signal() {
     local sig="$1"
     trap '' INT TERM
+    if [ -n "$SLEEP_PID" ]; then
+        /usr/bin/pkill "-$sig" -P "$SLEEP_PID" 2>/dev/null || true
+        kill "-$sig" "$SLEEP_PID" 2>/dev/null || true
+        wait "$SLEEP_PID" 2>/dev/null || true
+    fi
     [ -n "$CHILD_PID" ] && { kill "-$sig" "$CHILD_PID" 2>/dev/null || true; wait "$CHILD_PID" 2>/dev/null || true; }
 }
 
@@ -56,26 +62,18 @@ trusted_path() {
     return 0
 }
 
-if [ "$LAPS_VAULT_TYPE" == "__VAULT_TYPE__" ] || [ -z "$LAPS_VAULT_TYPE" ]; then
-    log "[ERROR] Vault type is not configured. Replace __VAULT_TYPE__ with onepassword, hashicorp, bitwarden, aws, or azure."
-    exit 1
-fi
+if [ "$LAPS_VAULT_TYPE" == "__VAULT_TYPE__" ] || [ -z "$LAPS_VAULT_TYPE" ]; then log "[ERROR] Vault type is not configured. Replace __VAULT_TYPE__ with onepassword, hashicorp, bitwarden, aws, or azure."; exit 1; fi
 [ "$GOLAPS_SECRET_TOKEN" == "__VAULT_SERVICE_TOKEN_OPTIONAL__" ] && GOLAPS_SECRET_TOKEN=""
 [ "$GOLAPS_SECRET_LEGACY" == "__LEGACY_ADMIN_PASSWORD_OPTIONAL__" ] && GOLAPS_SECRET_LEGACY=""
 if [[ "$GOLAPS_SECRET_TOKEN" == *$'\n'* ]] || [[ "$GOLAPS_SECRET_TOKEN" == *$'\r'* ]] || [[ "$GOLAPS_SECRET_LEGACY" == *$'\n'* ]] || [[ "$GOLAPS_SECRET_LEGACY" == *$'\r'* ]]; then
     log "[ERROR] Secrets must not contain line breaks."
     exit 1
 fi
-
-if [ ! -f "$LAPS_BINARY" ] || [ ! -x "$LAPS_BINARY" ]; then
-    log "[INFO] LAPS binary not found at $LAPS_BINARY. Waiting for PKG install."
-    exit 0
-fi
+if [ ! -f "$LAPS_BINARY" ] || [ ! -x "$LAPS_BINARY" ]; then log "[INFO] LAPS binary not found at $LAPS_BINARY. Waiting for PKG install."; exit 0; fi
 if ! trusted_path "$LAPS_BINARY"; then
     log "[ERROR] [UNTRUSTED BINARY] $LAPS_BINARY is not safe to run as root. Correct the owner and mode."
     exit 1
 fi
-
 CAPABILITIES=$("$LAPS_BINARY" --capabilities 2>/dev/null) || CAPABILITIES=""
 if [[ " $CAPABILITIES " != *" preflight "* ]] || [[ " $CAPABILITIES " != *" secrets-stdin "* ]]; then
     log "[INFO] Binary lacks preflight and secrets-stdin capabilities. Waiting for PKG update."
@@ -87,11 +85,13 @@ JITTER_MAX="${LAPS_JITTER_MAX_SECONDS:-900}"
 if [[ "$JITTER_MAX" =~ ^[0-9]+$ ]] && [ "$JITTER_MAX" -gt 0 ]; then
     DELAY=$((RANDOM % JITTER_MAX))
     log "[INFO] Waiting ${DELAY}s before the run to spread the fleet load on the vault."
-    # Keep env -i so the sleep and its caffeinate carry no variable.
-    /usr/bin/env -i /usr/bin/caffeinate -i /bin/sleep "$DELAY"
+    # Keep env -i and run in background so SIGTERM stops both caffeinate and sleep immediately.
+    /usr/bin/env -i /usr/bin/caffeinate -i /bin/sleep "$DELAY" &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" || true
+    SLEEP_PID=""
     export LAPS_STARTUP_DELAY_SECONDS="$DELAY"
 fi
-
 if ! trusted_path "$LAPS_BINARY"; then
     log "[ERROR] [UNTRUSTED BINARY] $LAPS_BINARY is not safe to run as root. Correct the owner and mode."
     exit 1
@@ -100,7 +100,10 @@ fi
 log "[INFO] Starting LAPS rotation process..."
 /usr/bin/caffeinate -i -w "$$" >/dev/null 2>&1 &
 CAFFEINATE_PID=$!
-# Pass secrets over stdin and wait on the child PID so SIGTERM forwards immediately to GoLAPS.
+# Scrub provider env vars when sending a stdin token, and forward SIGTERM directly to GoLAPS.
+if [ -n "$GOLAPS_SECRET_TOKEN" ]; then
+    unset OP_SERVICE_ACCOUNT_TOKEN VAULT_TOKEN BWS_ACCESS_TOKEN BW_API_KEY AZURE_CLIENT_SECRET AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+fi
 if [ -n "$GOLAPS_SECRET_TOKEN" ] || [ -n "$GOLAPS_SECRET_LEGACY" ]; then
     printf '%s\n%s\n' "$GOLAPS_SECRET_TOKEN" "$GOLAPS_SECRET_LEGACY" | "$LAPS_BINARY" --secrets-from-stdin &
 else
