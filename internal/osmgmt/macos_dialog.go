@@ -37,6 +37,9 @@ const (
 	wrongPasswordPauseAfter = 4
 	windowFailedRedAfter    = 2
 	wrongPasswordPause      = 10 * time.Minute
+	minWrongPasswordPause   = 30 * time.Second
+	maxWrongPasswordPause   = 30 * time.Minute
+	wrongPasswordPauseEnv   = "LAPS_WRONG_PASSWORD_PAUSE_SECONDS"
 
 	socketLogLimit = 3
 
@@ -634,6 +637,21 @@ func effectiveDialogWait(envVal string) time.Duration {
 	return wait
 }
 
+func effectiveWrongPasswordPause(envVal string) time.Duration {
+	secs, err := strconv.Atoi(strings.TrimSpace(envVal))
+	if err != nil || secs <= 0 {
+		return wrongPasswordPause
+	}
+	pause := time.Duration(secs) * time.Second
+	if pause < minWrongPasswordPause {
+		return minWrongPasswordPause
+	}
+	if pause > maxWrongPasswordPause {
+		return maxWrongPasswordPause
+	}
+	return pause
+}
+
 func promptTime(ctx context.Context) time.Duration {
 	limit := effectiveDialogWait(os.Getenv(dialogWaitEnv))
 	if deadline, ok := ctx.Deadline(); ok {
@@ -676,7 +694,7 @@ func (m *MacOSManager) askPassword(ctx context.Context, uid, user string, needAd
 		return promptTally{wrongPasswordRuns: state.WrongPasswordRuns, windowFailedRuns: state.WindowFailedRuns, windowFailed: windowFailed}
 	}
 	deferralsLeft := state.deferralsLeft(m.now())
-	blockScreen := state.Unanswered >= blockScreenAfter
+	blockScreen := state.Unanswered >= blockScreenAfter || state.WrongPasswordRuns >= wrongPasswordRedAfter
 	pauseInsteadOfClose := (deferralsLeft == 0 || blockScreen) && state.WrongPasswordRuns >= wrongPasswordPauseAfter
 	paused := false
 	window, err := m.openWindow(ctx, uid, user, dialogRequest{
@@ -715,7 +733,11 @@ func (m *MacOSManager) askPassword(ctx context.Context, uid, user string, needAd
 		log.Printf("[DEFERRAL LIMIT] %s can no longer postpone the Secure Token grant (%d/%d postponements used, first prompt %s).\n", user, state.Deferrals, maxDeferrals, state.FirstPrompt.Format("2006-01-02"))
 	}
 	if blockScreen {
-		log.Printf("[SCREEN BLOCK] %s did not type the password in %d prompts. The password window covers the screen.\n", user, state.Unanswered)
+		if state.Unanswered >= blockScreenAfter {
+			log.Printf("[SCREEN BLOCK] %s did not type the password in %d prompts. The password window covers the screen.\n", user, state.Unanswered)
+		} else {
+			log.Printf("[SCREEN BLOCK] %s entered wrong passwords in %d consecutive runs. The password window covers the screen.\n", user, state.WrongPasswordRuns)
+		}
 	}
 
 	broken := func(cause error) passwordOutcome {

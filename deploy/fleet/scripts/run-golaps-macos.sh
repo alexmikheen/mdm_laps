@@ -114,6 +114,7 @@ echo "[INFO] Starting GoLAPS rotation..."
 # Stay below Fleet Orbit's default 300s script timeout so GoLAPS can save prompt state and commit to the vault.
 export LAPS_RUN_BUDGET_SECONDS="${LAPS_RUN_BUDGET_SECONDS:-260}"
 export LAPS_DIALOG_WAIT_SECONDS="${LAPS_DIALOG_WAIT_SECONDS:-200}"
+export LAPS_WRONG_PASSWORD_PAUSE_SECONDS="${LAPS_WRONG_PASSWORD_PAUSE_SECONDS:-120}"
 
 # Keep the system awake during vault calls without wrapping the GoLAPS child PID.
 /usr/bin/caffeinate -i -w "$$" >/dev/null 2>&1 &

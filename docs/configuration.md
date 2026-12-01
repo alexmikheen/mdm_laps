@@ -50,6 +50,8 @@ Optional run-budget and macOS prompt timeout settings:
 export LAPS_RUN_BUDGET_SECONDS=260
 # macOS only: override the auth window idle timeout in seconds (defaults to 300s, clamped to 30..3600s).
 export LAPS_DIALOG_WAIT_SECONDS=200
+# macOS only: override the wrong-password pause duration in seconds (defaults to 600s, clamped to 30..1800s).
+export LAPS_WRONG_PASSWORD_PAUSE_SECONDS=120
 ```
 
 ## 1Password

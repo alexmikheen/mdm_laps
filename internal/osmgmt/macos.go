@@ -156,7 +156,7 @@ func NewManager() Manager {
 	m.openApp = openAppAsUser
 	m.openWindow = m.openAuthWindow
 	m.promptStatePath = promptStatePath
-	m.wrongPasswordPause = wrongPasswordPause
+	m.wrongPasswordPause = effectiveWrongPasswordPause(os.Getenv(wrongPasswordPauseEnv))
 	m.pauseTick = pauseTick
 	return m
 }

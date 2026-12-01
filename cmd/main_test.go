@@ -414,7 +414,12 @@ func TestInstallPathsAgree(t *testing.T) {
 		},
 		"laps_token.sh":         {`LAPS_BINARY="/Library/golaps/golaps"`},
 		"laps_token_minimal.sh": {`LAPS_BINARY="/Library/golaps/golaps"`, `cat <<'__GOLAPS_TOKEN_EOF__'`},
-		"run-golaps-macos.sh":   {`LAPS_BINARY="/Library/golaps/golaps"`, `export LAPS_RUN_BUDGET_SECONDS="${LAPS_RUN_BUDGET_SECONDS:-260}"`, `export LAPS_DIALOG_WAIT_SECONDS="${LAPS_DIALOG_WAIT_SECONDS:-200}"`},
+		"run-golaps-macos.sh": {
+			`LAPS_BINARY="/Library/golaps/golaps"`,
+			`export LAPS_RUN_BUDGET_SECONDS="${LAPS_RUN_BUDGET_SECONDS:-260}"`,
+			`export LAPS_DIALOG_WAIT_SECONDS="${LAPS_DIALOG_WAIT_SECONDS:-200}"`,
+			`export LAPS_WRONG_PASSWORD_PAUSE_SECONDS="${LAPS_WRONG_PASSWORD_PAUSE_SECONDS:-120}"`,
+		},
 		"audit_laps_customapp.sh": {
 			`BINARY_PATH="/Library/golaps/golaps"`,
 			`HELPER_PATH="/Library/golaps/mac_helper"`,

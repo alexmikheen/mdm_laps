@@ -38,7 +38,7 @@ On Apple Silicon Macs, the managed administrator account can lack a Secure Token
 
 - **Zero plaintext in stdout or argv**: the window sends the password over a root-owned Unix socket (`/var/run/golaps_auth.sock`). Both sides check peer UID with `getpeereid` and `LOCAL_PEERCRED`.
 - **Phishing-resistant**: GoLAPS compiles all prompt text into the binary. External requests carry only numeric counters and flags.
-- **Controlled escalation**: the window supports deferral budgets (`/var/db/golaps/token_prompt.json`) and screen-block escalation with an optional backdrop (`/Library/golaps/backdrop.jpg`). It also tracks wrong-password streaks and integrates with **Admin By Request** ([docs/admin-by-request.md](docs/admin-by-request.md)).
+- **Controlled escalation**: the window tracks deferral budgets (`/var/db/golaps/token_prompt.json`) and activates screen-block escalation (`/Library/golaps/backdrop.jpg`) after 7 unanswered prompts or 2 consecutive wrong-password runs. It also integrates with **Admin By Request** ([docs/admin-by-request.md](docs/admin-by-request.md)).
 
 ---
 
