@@ -26,6 +26,7 @@ on:
       - 'profiles/**'
       - 'go.mod'
       - 'go.sum'
+      - '.github/workflows/macos-ci.yml'
 
 jobs:
   macos-ci:
@@ -37,7 +38,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version-file: go.mod
 
       - name: Run go vet and full race-enabled tests
         run: |
