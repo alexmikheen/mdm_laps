@@ -9,13 +9,20 @@ on:
     paths:
       - 'cmd/**'
       - 'internal/**'
+      - 'deploy/fleet/scripts/install-golaps-windows.ps1'
       - 'deploy/fleet/scripts/run-golaps-windows.ps1'
+      - 'go.mod'
+      - 'go.sum'
       - '.github/workflows/windows-e2e.yml'
   pull_request:
     paths:
       - 'cmd/**'
       - 'internal/**'
+      - 'deploy/fleet/scripts/install-golaps-windows.ps1'
       - 'deploy/fleet/scripts/run-golaps-windows.ps1'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/windows-e2e.yml'
 
 jobs:
   windows-e2e:
